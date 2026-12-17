@@ -1,6 +1,7 @@
 """Run on the Mac before recreating the VM. Export one strictly checked report."""
 
 import argparse
+import hashlib
 import os
 import re
 import selectors
@@ -70,6 +71,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('sandbox', help='Name of the existing QuoteGuard OpenShell sandbox')
     parser.add_argument('--run', help='Export the single report created by this run')
+    parser.add_argument('--demo', action='store_true', help='Publish a synthetic demo in reports/')
+    parser.add_argument('--expect-sha256', help='SHA-256 received from the fixed guest report command')
     args = parser.parse_args()
     name = args.sandbox
     if not re.fullmatch(r'oc-[a-z0-9]{16}', name):
@@ -82,7 +85,12 @@ def main():
         if not re.fullmatch(r'[0-9a-f]{24}', args.run):
             parser.error('Invalid report ID')
         command.append(args.run)
-    print(publish(collect(command), ROOT / 'reports'))
+    data = collect(command)
+    if args.expect_sha256 is None or hashlib.sha256(data).hexdigest() != args.expect_sha256:
+        raise ValueError("Guest report SHA-256 mismatch or absent receipt")
+    destination = ROOT / ('reports' if args.demo else '.openclaw/quoteguard-private/reports')
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    print(publish(data, destination))
 
 
 if __name__ == '__main__':

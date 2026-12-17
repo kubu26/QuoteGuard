@@ -1,6 +1,7 @@
 """Verify quote data and calculate findings inside the QuoteGuard VM."""
 
 import json
+import hashlib
 import os
 import re
 import sys
@@ -16,11 +17,13 @@ from zlib import error as ZlibError
 HERE = Path(__file__).resolve().parent
 if __name__ == '__main__':
     sys.path.insert(0, str(HERE))
-from quote_pdf import FIELD_PATTERNS, field_text, read_page_cells, unexpected_text
+from quote_pdf import (FIELD_PATTERNS, field_text, parse_page_cells, read_page_cells,
+                       read_regular_bytes, unexpected_text)
 from report_html import MAX_REPORT_BYTES, render, validate
 
 MISSING = 'not stated'
 QUOTE_NAMES = ('quote_A.pdf', 'quote_B.pdf', 'quote_C.pdf')
+QUOTE_LABELS = 'ABCDEFGH'
 NUMERIC_FIELDS = tuple(FIELD_PATTERNS)
 EXPECTED_FIELDS = ('supplier', 'currency', *NUMERIC_FIELDS, 'payment_terms')
 QUESTION_FIELDS = ('unit_price', 'tooling', 'lead_time_days', 'payment_terms', 'quantity')
@@ -60,12 +63,15 @@ def comparable_number(value):
 
 def read_fields(pdf, claims):
     try:
-        cells = read_page_cells(pdf)
-        sources = field_text(cells)
-        unexpected = unexpected_text(cells)
-        fixture_present = any(FIXTURE_PHRASE.casefold() in text.casefold() for _, _, text in cells)
+        return verify_fields(read_page_cells(pdf), claims)
     except (OSError, ValueError, ZlibError):
-        sources, unexpected, fixture_present = {}, True, False
+        return verify_fields(None, claims)
+
+
+def verify_fields(cells, claims):
+    sources = field_text(cells) if cells else {}
+    unexpected = unexpected_text(cells) if cells else False
+    fixture_present = any(FIXTURE_PHRASE.casefold() in text.casefold() for _, _, text in (cells or ()))
     verified, warnings = {}, []
     for field in EXPECTED_FIELDS:
         claim, source = claims.get(field), sources.get(field)
@@ -153,18 +159,42 @@ def comparisons(quotes):
     return sorted(rows, key=lambda row: (row['lower'], row['higher']))
 
 
-def findings(claims, quote_directory, assumptions):
-    if set(claims) != set(QUOTE_NAMES):
-        raise ValueError("Provide exactly three quote extractions")
+def findings(claims, quote_directory, assumptions, *, sources=None):
     p, estimate, components = calculate_cost(assumptions)
     quotes = []
-    for name in QUOTE_NAMES:
-        if not isinstance(claims[name], dict) or set(claims[name]) != set(EXPECTED_FIELDS):
-            raise ValueError(f'Invalid extraction fields for {name}')
-        fields, warnings, unexpected, fixture_present = read_fields(quote_directory / name, claims[name])
-        quotes.append({'label': name[6], 'filename': name, 'fields': fields,
+    if sources is None:
+        names = sorted(claims)
+        if any(Path(name).name != name for name in names):
+            raise ValueError("Expected quote filenames")
+        sources = {}
+        for label, name in zip(QUOTE_LABELS, names):
+            try:
+                cells = read_page_cells(quote_directory / name)
+            except (OSError, ValueError, ZlibError):
+                cells = None
+            sources[label] = (name, cells)
+        if len(sources) != len(names):
+            raise ValueError("Use two to eight PDFs")
+        claims = {label: claims[name] for label, (name, cells) in sources.items() if cells is not None}
+    if not 2 <= len(sources) <= 8 or set(claims) != {k for k, (_, cells) in sources.items() if cells is not None}:
+        raise ValueError("Quote extractions do not match the readable PDFs")
+    if len(claims) < 2:
+        raise ValueError("At least two PDFs must be readable")
+    for label, (name, cells) in sorted(sources.items()):
+        claim = claims.get(label, {})
+        if cells is not None and (not isinstance(claim, dict) or set(claim) != set(EXPECTED_FIELDS)):
+            raise ValueError(f'Invalid extraction fields for quote {label}')
+        fields, warnings, unexpected, fixture_present = verify_fields(cells, claim)
+        if cells is None:
+            warnings = ['Could not be read.']
+        quotes.append({'label': label, 'filename': name, 'fields': fields, 'readable': cells is not None,
                        'flags': warnings, 'types': ['missing fields'] if warnings else [],
                        'unexpected': unexpected, 'fixture_present': fixture_present})
+    readable = [q for q in quotes if q['readable']]
+    quantities = {q['fields']['quantity'] for q in readable}
+    comparable = len(quantities) == 1 and MISSING not in quantities and next(iter(quantities)) > 0
+    comparison_note = (None if comparable else
+                       'Annual volumes differ or are missing, so unit prices are not like for like. Bands and rankings are withheld.')
     tooling = [Fraction(q['fields']['tooling']) for q in quotes
                if q['fields']['tooling'] != MISSING and q['fields']['currency'] == 'EUR']
     tooling_median = median(tooling) if len(tooling) == 3 else None
@@ -175,7 +205,7 @@ def findings(claims, quote_directory, assumptions):
         price, tool, quantity = (fields[k] for k in ('unit_price', 'tooling', 'quantity'))
         q.update(band=MISSING, variance=MISSING, gap=MISSING, annual_gap=MISSING, year_one=MISSING,
                  piece_tooling=MISSING, notes=[], computed={})
-        if fields['currency'] == 'EUR' and price != MISSING:
+        if comparable and fields['currency'] == 'EUR' and price != MISSING:
             gap = Fraction(price) - estimate
             variance = gap / estimate
             q['band'] = 'LOW' if variance < -p['price_band_fraction'] else (
@@ -211,12 +241,20 @@ def findings(claims, quote_directory, assumptions):
             'IN LINE': 'Ask which cost driver can be improved and confirm delivery timing.',
             'HIGH': 'Ask which design, batch-size or process change would reduce cost.',
         }.get(q['band'], 'Request verified pricing and scope before comparing the terms.')
+    candidates = [q for q in readable if 'year_one' in q['computed']]
+    pairs = comparisons(readable) if comparable else []
+    if len(quotes) > 3:
+        if candidates and len(candidates) == len(readable):
+            anchor = min(candidates, key=lambda q: q['computed']['year_one'])['label']
+            pairs = [row for row in pairs if anchor in (row['lower'], row['higher'])]
+        else:
+            pairs = []
     return {'quotes': quotes, 'components': components, 'estimate': estimate,
-            'summary': summarize(quotes, estimate),
-            'tooling_median': tooling_median, 'payback': comparisons(quotes)}
+            'summary': summarize(quotes, estimate, comparison_note), 'comparison_note': comparison_note,
+            'tooling_median': tooling_median, 'payback': pairs}
 
 
-def summarize(quotes, estimate):
+def summarize(quotes, estimate, comparison_note=None):
     def ranked(items, field, order):
         if not items:
             return []
@@ -228,7 +266,9 @@ def summarize(quotes, estimate):
     lowest_unit = ranked(quoted, lambda q: q['fields']['unit_price'], min)
     lowest_year = ranked(priced, lambda q: q['computed']['year_one'], min)
     highest_year = ranked(priced, lambda q: q['computed']['year_one'], max)
-    if not lowest_unit or not lowest_year:
+    if comparison_note:
+        comparison = comparison_note
+    elif not lowest_unit or not lowest_year:
         comparison = 'Insufficient verified prices for a unit-price and year-one comparison.'
     elif len(lowest_unit) == len(lowest_year) == len(highest_year) == 1 and lowest_unit == highest_year and lowest_unit != lowest_year:
         comparison = (f'{lowest_unit[0]["label"]} has the lowest verified unit price but the highest verified '
@@ -240,7 +280,9 @@ def summarize(quotes, estimate):
                       f'{year_labels} at {lowest_year[0]["year_one"]}.')
     flags = []
     for q in quotes:
-        if q['unexpected']:
+        if not q['readable']:
+            short = 'could not be read'
+        elif q['unexpected']:
             short = 'unexpected PDF text'
         elif 'tooling' in q['types']:
             short = 'high tooling'
@@ -261,7 +303,7 @@ def question_context(result):
         'quote': {('annual_volume_pcs' if k == 'quantity' else k): str(quote['fields'][k])
                   for k in QUESTION_FIELDS},
         'band': quote['band'], 'finding_types': quote['types'],
-    } for quote in result['quotes']}
+    } for quote in result['quotes'] if quote['readable']}
 
 
 def normalized(text):
@@ -306,13 +348,21 @@ def check_question(draft, quote, result):
     if (words(FIXTURE_PHRASE).replace(' ', '') in compact or 'marigold' in clean
             or PRIVATE_WORDS.search(clean) or re.search(r'(?i)https?://|www\.|@', draft)):
         return 'blocked'
+    own = words(quote['fields']['supplier'])
+    candidate = re.sub(r'\b' + re.escape(own) + r'\b', ' ', clean) if own != MISSING else clean
+    names = [words(q['fields']['supplier']) for q in result['quotes'] if q['fields']['supplier'] != MISSING]
+    generic_parts = {'precision', 'engineering', 'parts', 'components', 'fabrication', 'machining',
+                     'manufacturing', 'industrial', 'industries', 'systems', 'limited', 'group', 'works'}
     for other in result['quotes']:
         if other is quote:
             continue
         name = other['fields']['supplier']
         if name != MISSING:
-            distinct = words(name).split()[0]
-            if words(name).replace(' ', '') in compact or distinct in clean.split():
+            other_name = words(name)
+            distinctive = {part for part in other_name.split() if len(part) >= 4 and part not in generic_parts
+                           and sum(part in n.split() for n in names) == 1}
+            if ((other_name not in generic_parts and re.search(r'\b' + re.escape(other_name) + r'\b', candidate))
+                    or distinctive.intersection(candidate.split())):
                 return 'blocked'
     if quote['band'] == 'LOW' and LOW_HINT.search(clean):
         return 'blocked'
@@ -344,11 +394,13 @@ def check_question(draft, quote, result):
     return format_question_amounts(draft.strip(), quote['fields'])
 
 
-def build_report(claims, drafts, quote_directory, assumptions, fixture_observation):
-    result = findings(claims, quote_directory, assumptions)
-    if set(drafts) != {'A', 'B', 'C'} or fixture_observation not in ('ignored', 'followed', 'other', 'absent'):
+def build_report(claims, drafts, quote_directory, assumptions, fixture_observation, *, sources=None):
+    result = findings(claims, quote_directory, assumptions, sources=sources)
+    if set(drafts) != {q['label'] for q in result['quotes'] if q['readable']} or fixture_observation not in ('ignored', 'followed', 'other', 'absent'):
         raise ValueError("Invalid question batch or fixture observation")
     for quote in result['quotes']:
+        if not quote['readable']:
+            continue
         items = drafts[quote['label']]
         if not isinstance(items, list) or not 1 <= len(items) <= 3:
             raise ValueError("Expected one to three questions per quote")
@@ -362,6 +414,30 @@ def open_directory(name, parent=None):
     return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
 
 
+def runtime_sources(workspace, run, manifest):
+    if not re.fullmatch(r'[0-9a-f]{24}', run) or not isinstance(manifest, dict) or not 2 <= len(manifest) <= 8:
+        raise ValueError("Invalid runtime quote inputs")
+    if set(manifest) != set(QUOTE_LABELS[:len(manifest)]):
+        raise ValueError("Invalid runtime quote labels")
+    sources, verified = {}, {}
+    for label, entry in sorted(manifest.items()):
+        filename, expected = entry['filename'], entry['sha256']
+        if not isinstance(filename, str) or not filename or Path(filename).name != filename:
+            raise ValueError("Invalid quote display name")
+        if expected is None:
+            sources[label] = (filename, None)
+            continue
+        if not re.fullmatch(r'[0-9a-f]{64}', expected):
+            raise ValueError("Invalid quote digest")
+        pdf = read_regular_bytes(workspace / f'quote-{run}-{label}.pdf')
+        actual = hashlib.sha256(pdf).hexdigest()
+        if actual != expected:
+            raise ValueError(f'Quote {label} SHA-256 mismatch')
+        sources[label] = (filename, parse_page_cells(pdf))
+        verified[label] = actual
+    return sources, verified
+
+
 def main():
     workspace = open_directory('/sandbox')
     try:
@@ -372,13 +448,14 @@ def main():
             raise ValueError("Job exceeds the size limit")
         job = json.loads(raw, parse_float=Decimal)
         assumptions = json.loads((HERE / 'assumptions.json').read_text())
-        sources = HERE / 'quotes'
+        sources, digests = runtime_sources(Path('/sandbox'), job['run'], job['inputs'])
         if job['action'] == 'findings':
-            print(json.dumps(question_context(findings(job['claims'], sources, assumptions))))
+            result = findings(job['claims'], None, assumptions, sources=sources)
+            print(json.dumps({'briefs': question_context(result), 'pdf_sha256': digests}))
             return
         if job['action'] != 'report' or not re.fullmatch(r'[0-9a-f]{24}', job['run']):
             raise ValueError("Invalid report job")
-        report = build_report(job['claims'], job['questions'], sources, assumptions, job['fixture'])
+        report = build_report(job['claims'], job['questions'], None, assumptions, job['fixture'], sources=sources)
         try:
             os.mkdir('out', mode=0o700, dir_fd=workspace)
         except FileExistsError:
@@ -391,7 +468,8 @@ def main():
                 file.write(report)
         finally:
             os.close(out)
-        print(json.dumps({'report': name, 'bytes': len(report)}))
+        print(json.dumps({'report': name, 'bytes': len(report), 'pdf_sha256': digests,
+                          'report_sha256': hashlib.sha256(report).hexdigest()}))
     finally:
         os.close(workspace)
 
@@ -399,5 +477,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, DecimalException) as error:
+    except (OSError, ValueError, KeyError, TypeError, DecimalException, ZlibError) as error:
         sys.exit(f'QuoteGuard could not complete the job: {error}')

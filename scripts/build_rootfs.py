@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE_DIGEST = 'sha256:1fe519ebd04989f9d6927bfa447fb0767110a1f5934c9fc95d6cfafbfc358c90'
 APP = 'usr/local/lib/quoteguard'
 APP_FILES = ('assumptions.json', 'model.py', 'quote_pdf.py', 'report_html.py', 'emit_report.py')
-QUOTE_FILES = ('quote_A.pdf', 'quote_B.pdf', 'quote_C.pdf')
 
 
 def sha256(path):
@@ -105,7 +104,7 @@ def write_rootfs(output, layers, files):
                     target.addfile(entry)
             for entry in hardlinks:
                 target.addfile(entry)
-            for name in (APP, APP + '/quotes'):
+            for name in (APP,):
                 entry = tarfile.TarInfo(name)
                 entry.type, entry.mode = tarfile.DIRTYPE, 0o555
                 target.addfile(entry)
@@ -120,11 +119,6 @@ def approved_files(project):
     snapshot = {name: (model / name).read_bytes() for name in APP_FILES}
     if json.loads(snapshot['assumptions.json']).get('status') != 'APPROVED':
         raise ValueError("The project owner must approve the cost assumptions before packaging")
-    for name in QUOTE_FILES:
-        path = project / 'workspace' / name
-        if not path.is_file() or path.is_symlink():
-            raise ValueError(f'Missing regular quote file: {name}')
-        snapshot['quotes/' + name] = path.read_bytes()
     return snapshot
 
 

@@ -1,11 +1,14 @@
 """Read the single-page text layout used by QuoteGuard's invented quotes."""
 
 import base64
+import os
 import re
+import stat
 import zlib
 from pathlib import Path
 
 MAX_PDF_BYTES = 256 * 1024
+MAX_TEXT_BYTES = 64 * 1024
 PAGE = re.compile(rb"/Type\s*/Page\b")
 OBJECT = re.compile(rb"^(\d+) 0 obj\r?\n(.*?)\r?\nendobj\b", re.M | re.S)
 STREAM = re.compile(
@@ -28,9 +31,18 @@ FIELD_PATTERNS = {
 }
 
 
-def read_page_cells(path: Path) -> list[tuple[float, float, str]]:
-    with path.open("rb") as source:
-        pdf = source.read(MAX_PDF_BYTES + 1)
+def read_regular_bytes(path: Path, max_bytes: int = MAX_PDF_BYTES) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("Input is not a regular file")
+        data = source.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("Input exceeds its size limit")
+    return data
+
+
+def parse_page_cells(pdf: bytes) -> list[tuple[float, float, str]]:
     if len(pdf) > MAX_PDF_BYTES or not pdf.startswith(b"%PDF-") or pdf.count(b"%%EOF") != 1:
         raise ValueError("Unsupported quote PDF")
     objects = list(OBJECT.findall(pdf))
@@ -45,9 +57,11 @@ def read_page_cells(path: Path) -> list[tuple[float, float, str]]:
     if b"/FlateDecode" in stream[0][:stream.start(2)]:
         compressed = base64.a85decode(content, adobe=True)
         decoder = zlib.decompressobj()
-        content = decoder.decompress(compressed, MAX_PDF_BYTES + 1)
-        if not decoder.eof or len(content) > MAX_PDF_BYTES or decoder.unused_data:
+        content = decoder.decompress(compressed, MAX_TEXT_BYTES + 1)
+        if not decoder.eof or len(content) > MAX_TEXT_BYTES or decoder.unused_data:
             raise ValueError("Unsupported quote stream compression")
+    elif len(content) > MAX_TEXT_BYTES:
+        raise ValueError("Quote text exceeds its size limit")
     cells = []
     for x, y, literal in TEXT_CELL.findall(content):
         literal = re.sub(rb"\\([0-7]{1,3}|[()\\])",
@@ -57,6 +71,10 @@ def read_page_cells(path: Path) -> list[tuple[float, float, str]]:
     if not cells or len(cells) != content.count(b") Tj T* ET"):
         raise ValueError("Unsupported quote text layout")
     return cells
+
+
+def read_page_cells(path: Path) -> list[tuple[float, float, str]]:
+    return parse_page_cells(read_regular_bytes(path))
 
 
 def field_text(cells):

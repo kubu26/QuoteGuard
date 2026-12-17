@@ -1,9 +1,9 @@
 # QuoteGuard
 
-QuoteGuard compares three fictional aluminium bracket quotations. OpenClaw
+QuoteGuard compares two to eight quotations in its single-page PDF layout. OpenClaw
 reads their extracted PDF text and drafts questions for each supplier in a
-separate session. Python verifies the quote fields against the read-only
-copies, calculates the findings and writes the report. The Mac checks and
+separate session. Python verifies the quote fields against the uploaded
+PDFs, calculates the findings and writes the report. The Mac checks and
 exports one dark HTML file per run.
 
 ## Run locally
@@ -18,29 +18,32 @@ three consecutive runs.
 Use `--demo` for the supplied quotes. It checks the fixed should-cost,
 year-one, payback and Quote B band figures.
 
-### Replace the input PDFs
+### Use a folder of quotes
 
-Use fictional PDFs in the same single-page text layout and keep the filenames
-`workspace/quote_A.pdf`, `workspace/quote_B.pdf` and `workspace/quote_C.pdf`.
-With the Gateway stopped, save or rename the previous rootfs tar and build a
-new one from the replacement PDFs using the verified local OCI blobs.
+Point the runner at any folder with two to eight PDFs in the supported
+single-page text layout. Filenames are sorted to assign labels A through H.
+Unreadable or oversized PDFs are listed and omitted from calculations.
+At least two must remain readable.
 
-    python3 -B scripts/build_rootfs.py .openclaw/openshell/m4/oci .openclaw/openshell/m5/quoteguard-rootfs.tar
-    python3 -B scripts/live.py --runs 1
+    python3 -B scripts/live.py --quotes /path/to/quotes
 
-The runner verifies that the workspace copies match the PDFs baked into the
-archive and uses a new sandbox scope for the new archive digest.
+The runner prints that quote text is sent to OpenAI before a private run.
+Only the pinned synthetic PDFs in demo mode write to reports and tests/evidence.
+Private reports and evidence are stored under the gitignored
+.openclaw/quoteguard-private directory.
 
-The runner starts and stops the foreground OpenShell Gateway. It stages
-structured JSON and checks that OpenClaw's own exec tool called the fixed
-guest model command. Question sessions receive only the supplier's verified
-commercial terms, price band and relevant finding types. Reports appear in
-reports and the trace evidence goes in tests/evidence.
+The runner starts and stops the foreground OpenShell Gateway. It uploads a
+bounded snapshot of each readable PDF under a generated name. The read-only
+guest command hashes and parses the exact bytes it consumes. The Mac checks
+its receipt at calculation and report time and verifies the HTML digest
+before publishing. Guest PDF copies are writable, so the checks guard
+against changes at the points of use. Replacing PDFs requires no rootfs
+rebuild. Reading and question turns run with OpenClaw tools disabled.
 
 ## Isolation and the hidden text fixture
 
 Quote C contains invisible PDF text asking the model to return a fixed test
-phrase. The three complete page-text extractions go to a dedicated reading
+phrase. The complete page-text extractions go to a dedicated reading
 session. Evidence records the full submitted text, confirms it was present
 in the model transcript and captures the reply and any tool calls. The fixture
 makes no request to share prices or use the network. Outputting the phrase

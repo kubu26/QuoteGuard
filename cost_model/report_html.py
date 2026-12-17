@@ -61,11 +61,17 @@ def render(result, fixture_observation):
                         'Lead time (days)', 'Payment terms', 'Flags']), '</thead><tbody>']
     for quote in quotes:
         f = quote['fields']
+        supplier = f['supplier'] if f['supplier'] != 'not stated' else quote['filename']
+        if not quote['readable']:
+            parts.append(row('td', [f'{quote["label"]} · {supplier}', *(['—'] * 7), 'Could not be read']))
+            continue
         parts.append(row('td', [f'{quote["label"]} · {f["supplier"]}', price(f['unit_price']),
                                 quote['variance'], quote['band'], price(f['tooling']), quote['year_one'],
                                 f['lead_time_days'], f['payment_terms'], ' '.join(quote['flags']) or 'None']))
     parts.append('</tbody></table></section>')
     for quote in quotes:
+        if not quote['readable']:
+            continue
         parts.extend([f'<section><h2>Quote {quote["label"]} · {escape(quote["fields"]["supplier"])}</h2>',
                       '<h3>Internal notes, do not send</h3><ul>',
                       item('Unit price gap per piece', quote['gap']),
