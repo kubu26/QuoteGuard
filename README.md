@@ -27,6 +27,13 @@ At least two must remain readable.
 
     python3 -B scripts/live.py --quotes /path/to/quotes
 
+Private runs compare unit prices against the median of the other comparable
+quotes by default. To use an illustrative should-cost instead, pass
+`--assumptions /path/to/assumptions.json` with your own JSON in the format of
+[the example assumptions](cost_model/assumptions.json). Only demo mode loads
+the bracket assumptions automatically. If annual volumes differ or are
+missing, the report shows prices and withholds bands and rankings.
+
 The runner prints that quote text is sent to OpenAI before a private run.
 Only the pinned synthetic PDFs in demo mode write to reports and tests/evidence.
 Private reports and evidence are stored under the gitignored

@@ -223,11 +223,9 @@ class Milestone4Tests(unittest.TestCase):
         with self.assertRaises(OSError):
             read_report(guest)
 
-    def test_draft_cannot_be_packaged(self):
+    def test_archive_does_not_package_assumptions(self):
         shutil.copytree(ROOT / 'cost_model', self.root / 'cost_model')
-        (self.root / 'cost_model/assumptions.json').write_text(json.dumps(ASSUMPTIONS | {'status': 'DRAFT'}))
-        with self.assertRaisesRegex(ValueError, 'must approve'):
-            approved_files(self.root)
+        self.assertNotIn('assumptions.json', approved_files(self.root))
 
     def test_archive_stream_keeps_linux_metadata_and_applies_whiteouts(self):
         layers = [self.root / f'layer{i}.tar' for i in range(2)]

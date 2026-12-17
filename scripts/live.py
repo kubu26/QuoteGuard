@@ -35,7 +35,7 @@ DEMO_PDF_DIGESTS = (
     'ee91433391a3220f3343d9fb013b6842f32f02eb3a46acd78521ecbaa2a9d06d',
 )
 sys.path.insert(0, str(ROOT / 'cost_model'))
-from model import EXPECTED_FIELDS, FIXTURE_PHRASE, MISSING, QUOTE_LABELS, QUOTE_NAMES
+from model import EXPECTED_FIELDS, FIXTURE_PHRASE, MISSING, QUOTE_LABELS, QUOTE_NAMES, calculate_cost
 from quote_pdf import field_text, parse_page_cells, read_regular_bytes
 from report_html import validate
 
@@ -378,7 +378,7 @@ def validate_run_report(body, context, demo=False):
             raise ValueError(f"Quote {label} commitment timing and conditions did not survive the question filter")
 
 
-def full_run(name, sequence, group, snapshot, demo=False):
+def full_run(name, sequence, group, snapshot, assumptions=None, assumptions_name=None, demo=False):
     run_id = uuid.uuid4().hex[:24]
     location = group / f'run-{sequence}'
     location.mkdir()
@@ -387,7 +387,8 @@ def full_run(name, sequence, group, snapshot, demo=False):
     stage_pdfs(name, run_id, payloads)
     claims, fixture = read_quotes(payloads, location)
     expected = {label: entry['sha256'] for label, entry in manifest.items() if entry['sha256'] is not None}
-    job = {'run': run_id, 'claims': claims, 'inputs': manifest}
+    job = {'run': run_id, 'claims': claims, 'inputs': manifest,
+           'assumptions': assumptions, 'assumptions_name': assumptions_name}
     calculated = run_job(name, job | {'action': 'findings'}, location, 'calculate-findings')
     if calculated.get('pdf_sha256') != expected:
         raise ValueError("The findings did not use the original PDF digests")
@@ -498,12 +499,22 @@ def main():
     parser.add_argument('--runs', default=1, type=int, choices=(1, 2, 3))
     parser.add_argument('--demo', action='store_true', help='Check the fixed demonstration figures')
     parser.add_argument('--quotes', type=Path, help='Folder of 2–8 PDFs in the QuoteGuard layout')
+    parser.add_argument('--assumptions', type=Path, help='Use the named should-cost assumptions JSON file')
     args = parser.parse_args()
     if args.demo == (args.quotes is not None):
         parser.error('Use --demo for the sample PDFs or --quotes FOLDER for private quotes')
+    if args.demo and args.assumptions:
+        parser.error('--demo uses the supplied demonstration assumptions')
     if not args.demo:
         print('Quote text is sent to OpenAI.', flush=True)
     snapshot = snapshot_quotes(ROOT / 'workspace' if args.demo else args.quotes, args.demo)
+    assumptions_path = ROOT / 'cost_model/assumptions.json' if args.demo else args.assumptions
+    assumptions = None
+    if assumptions_path:
+        assumptions = json.loads(read_regular_bytes(assumptions_path, 16 * 1024), parse_float=str)
+        if not isinstance(assumptions, dict):
+            raise ValueError("Expected a JSON object in the assumptions file")
+        calculate_cost(assumptions)
     group_id = uuid.uuid4().hex[:10]
     name, config, archive_digest = setup(None if args.demo else group_id)
     group = (EVIDENCE if args.demo else PRIVATE_OUTPUT / 'evidence') / ('quote-run-' + group_id)
@@ -524,7 +535,8 @@ def main():
                 raise RuntimeError("The approved VM did not come up")
         verify_security(name, group)
         for sequence in range(1, args.runs + 1):
-            full_run(name, sequence, group, snapshot, demo=args.demo)
+            full_run(name, sequence, group, snapshot, assumptions,
+                     assumptions_path.name if assumptions_path else None, demo=args.demo)
     finally:
         try:
             if listener() and any(row.startswith(name + ' ') for row in cli('sandbox', 'list').splitlines()):
@@ -533,7 +545,8 @@ def main():
             gateway_stop(process)
     verify_offline(group)
     write_json(group / 'batch.json', {'verdict': 'PASS', 'consecutive_fresh_runs': args.runs,
-                                      'demo': args.demo, 'used_recorded_results': False, 'manual_repairs': False})
+                                      'demo': args.demo, 'used_recorded_results': False, 'manual_repairs': False,
+                                      'reference': 'should-cost' if assumptions is not None else 'peer median'})
     print(f'Evidence {group.relative_to(ROOT)}', flush=True)
 
 

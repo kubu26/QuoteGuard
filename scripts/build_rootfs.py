@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 BASE_DIGEST = 'sha256:1fe519ebd04989f9d6927bfa447fb0767110a1f5934c9fc95d6cfafbfc358c90'
 APP = 'usr/local/lib/quoteguard'
-APP_FILES = ('assumptions.json', 'model.py', 'quote_pdf.py', 'report_html.py', 'emit_report.py')
+APP_FILES = ('model.py', 'quote_pdf.py', 'report_html.py', 'emit_report.py')
 
 
 def sha256(path):
@@ -116,10 +116,7 @@ def write_rootfs(output, layers, files):
 
 def approved_files(project):
     model = project / 'cost_model'
-    snapshot = {name: (model / name).read_bytes() for name in APP_FILES}
-    if json.loads(snapshot['assumptions.json']).get('status') != 'APPROVED':
-        raise ValueError("The project owner must approve the cost assumptions before packaging")
-    return snapshot
+    return {name: (model / name).read_bytes() for name in APP_FILES}
 
 
 def main():

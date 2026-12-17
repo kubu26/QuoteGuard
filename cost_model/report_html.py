@@ -54,10 +54,11 @@ def render(result, fixture_observation):
         return 'not stated' if value == 'not stated' else f'EUR {value:,.2f}'
 
     estimates, quotes = result['components'], result['quotes']
+    reference_title = 'Vs should-cost' if result['estimate'] is not None else 'Vs other quotes’ median'
     parts = [HEAD, '<h1>QuoteGuard</h1>',
              *(f'<p>{escape(line)}</p>' for line in result['summary']),
              '<section><h2>Quote comparison</h2><table><thead>',
-             row('th', ['Supplier', 'Unit price', 'Vs should-cost', 'Band', 'Tooling', 'Year one per piece',
+             row('th', ['Supplier', 'Unit price', reference_title, 'Band', 'Tooling', 'Year one per piece',
                         'Lead time (days)', 'Payment terms', 'Flags']), '</thead><tbody>']
     for quote in quotes:
         f = quote['fields']
@@ -89,10 +90,14 @@ def render(result, fixture_observation):
         parts.append('</ul></section>')
     parts.append('<section><h2>Cost breakdown request</h2><ul>')
     parts.extend(f'<li>{escape(line)}</li>' for line in REQUESTS)
-    parts.append('</ul></section><section><h2>Should-cost breakdown</h2>'
-                 '<p>The assumptions are illustrative.</p><ul>')
-    parts.extend(item(label, value) for label, value in estimates.items())
-    parts.append('</ul><h3>Higher tooling payback</h3><ul>')
+    parts.append('</ul></section>')
+    if estimates:
+        parts.append('<section><h2>Should-cost breakdown</h2><p>The assumptions are illustrative.</p><ul>')
+        parts.extend(item(label, value) for label, value in estimates.items())
+        parts.append('</ul></section>')
+    parts.append('<section><h2>Higher tooling payback</h2><ul>')
+    if not result['payback']:
+        parts.append('<li>No comparable payback pairs.</li>')
     for pair in result['payback']:
         label = f'{pair["lower"]} vs {pair["higher"]}'
         parts.append(item(label, f'{pair["pieces"]:,} pieces ({pair["years"]} years)'))

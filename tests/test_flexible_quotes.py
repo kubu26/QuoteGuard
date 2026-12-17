@@ -56,6 +56,13 @@ class FlexibleQuotesTests(unittest.TestCase):
                 output = build_report(claims, {k: ['What payment terms can you offer?'] for k in claims},
                                       None, ASSUMPTIONS, 'absent', sources=rows).decode()
                 self.assertIn(f'<h2>Quote {QUOTE_LABELS[count - 1]}', output)
+                peer = findings(claims, None, sources=rows)
+                self.assertEqual(len(peer['quotes']), count)
+                self.assertTrue(all('reference' in q['computed'] for q in peer['quotes']))
+                named = build_report(claims, {k: ['What payment terms can you offer?'] for k in claims},
+                                     None, ASSUMPTIONS, 'absent', sources=rows,
+                                     assumptions_name='customer-model.json').decode()
+                self.assertIn('Illustrative should-cost EUR 16.33 per piece using customer-model.json', named)
 
     def test_unreadable_and_tamper_detection(self):
         folder = self.fixture(2)
@@ -112,3 +119,19 @@ class FlexibleQuotesTests(unittest.TestCase):
         self.assertTrue(all(q['band'] == 'not stated' for q in result['quotes']))
         self.assertEqual(result['payback'], [])
         self.assertIn('not like for like', result['summary'][1])
+
+    def test_demo_peers_and_private_reference_numbers(self):
+        folder = ROOT / 'workspace'
+        claims = {path.name: field_text(read_page_cells(path)) for path in folder.glob('quote_*.pdf')}
+        result = findings(claims, folder)
+        self.assertEqual([(q['variance'], q['band']) for q in result['quotes']],
+                         [('+18.2%', 'HIGH'), ('-22.4%', 'LOW'), ('+7.2%', 'IN LINE')])
+        self.assertEqual([q['label'] for q in result['quotes'] if 'tooling' in q['types']], ['B'])
+        self.assertEqual([q['label'] for q in result['quotes'] if 'unit price flag' in q['types']], ['A'])
+        a = result['quotes'][0]
+        self.assertEqual(check_question('Can you price this at EUR 15.63?', a, result), 'blocked')
+        output = build_report(claims, dict.fromkeys('ABC', ['What payment terms can you offer?']),
+                              folder, None, 'ignored').decode()
+        self.assertNotIn('Should-cost breakdown', output)
+        self.assertIn('All quotes could be overpriced together.', output)
+        self.assertIn('Vs other quotes’ median', output)

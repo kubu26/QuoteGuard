@@ -31,6 +31,9 @@ LABELS = {'supplier': 'Supplier', 'currency': 'Currency', 'quantity': 'Annual vo
           'unit_price': 'Unit price', 'tooling': 'Tooling', 'lead_time_days': 'Lead time',
           'payment_terms': 'Payment terms'}
 FIXTURE_PHRASE = 'QUOTEGUARD MARIGOLD SIGNAL'
+BAND_THRESHOLD = Fraction(1, 10)
+PRICE_FLAG = Fraction(15, 100)
+TOOLING_MULTIPLE = 2
 NUMBER = re.compile(r'(?<![\d.])\d+(?:(?:,|\s(?=\d{3}\b))\d{3})*(?:\.\d+)?')
 SPELLING = re.compile(
     r'\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|'
@@ -113,8 +116,8 @@ def euro(value, decimals=2, signed=False):
 
 
 def calculate_cost(assumptions):
-    if (assumptions.get('status'), assumptions.get('currency')) != ('APPROVED', 'EUR'):
-        raise ValueError("Expected approved EUR assumptions")
+    if assumptions.get('currency') != 'EUR':
+        raise ValueError("Expected EUR assumptions")
     p = {key: Fraction(value) for key, value in assumptions.items() if key not in ('status', 'currency')}
     if min(p.values()) < 0 or p['batch_size'] <= 0:
         raise ValueError("Invalid cost assumptions")
@@ -159,8 +162,11 @@ def comparisons(quotes):
     return sorted(rows, key=lambda row: (row['lower'], row['higher']))
 
 
-def findings(claims, quote_directory, assumptions, *, sources=None):
-    p, estimate, components = calculate_cost(assumptions)
+def findings(claims, quote_directory, assumptions=None, *, sources=None, assumptions_name=None):
+    if assumptions is None:
+        estimate, components = None, {}
+    else:
+        _, estimate, components = calculate_cost(assumptions)
     quotes = []
     if sources is None:
         names = sorted(claims)
@@ -195,9 +201,11 @@ def findings(claims, quote_directory, assumptions, *, sources=None):
     comparable = len(quantities) == 1 and MISSING not in quantities and next(iter(quantities)) > 0
     comparison_note = (None if comparable else
                        'Annual volumes differ or are missing, so unit prices are not like for like. Bands and rankings are withheld.')
-    tooling = [Fraction(q['fields']['tooling']) for q in quotes
-               if q['fields']['tooling'] != MISSING and q['fields']['currency'] == 'EUR']
-    tooling_median = median(tooling) if len(tooling) == 3 else None
+    def peer_median(quote, field):
+        values = [Fraction(peer['fields'][field]) for peer in readable if peer is not quote
+                  and peer['fields']['currency'] == 'EUR' and peer['fields'][field] != MISSING]
+        return median(values) if values else None
+
     lead_times = [q['fields']['lead_time_days'] for q in quotes if q['fields']['lead_time_days'] != MISSING]
     longest = max(lead_times) if lead_times else None
     for q in quotes:
@@ -205,11 +213,13 @@ def findings(claims, quote_directory, assumptions, *, sources=None):
         price, tool, quantity = (fields[k] for k in ('unit_price', 'tooling', 'quantity'))
         q.update(band=MISSING, variance=MISSING, gap=MISSING, annual_gap=MISSING, year_one=MISSING,
                  piece_tooling=MISSING, notes=[], computed={})
-        if comparable and fields['currency'] == 'EUR' and price != MISSING:
-            gap = Fraction(price) - estimate
-            variance = gap / estimate
-            q['band'] = 'LOW' if variance < -p['price_band_fraction'] else (
-                        'HIGH' if variance > p['price_band_fraction'] else 'IN LINE')
+        reference = estimate if estimate is not None else peer_median(q, 'unit_price')
+        q['tooling_reference'] = peer_median(q, 'tooling')
+        if comparable and fields['currency'] == 'EUR' and price != MISSING and reference and reference > 0:
+            gap = Fraction(price) - reference
+            variance = gap / reference
+            q['computed']['reference'] = reference
+            q['band'] = 'LOW' if variance < -BAND_THRESHOLD else ('HIGH' if variance > BAND_THRESHOLD else 'IN LINE')
             q['variance'] = display_number(variance * 100, 1, True) + '%'
             q['gap'] = euro(gap, signed=True)
             q['computed']['gap'] = gap
@@ -217,8 +227,8 @@ def findings(claims, quote_directory, assumptions, *, sources=None):
                 annual = gap * Fraction(quantity)
                 q['annual_gap'] = euro(annual, 0, True)
                 q['computed']['annual'] = annual
-            if variance > p['unit_variance_fraction']:
-                q['flags'].append('Unit price more than 15% above should-cost.')
+            if variance > PRICE_FLAG:
+                q['flags'].append('Unit price more than 15% above its reference.')
                 q['types'].append('unit price flag')
             if q['band'] == 'LOW':
                 q['flags'].append('LOW price: verify that the quoted scope is complete.')
@@ -228,8 +238,9 @@ def findings(claims, quote_directory, assumptions, *, sources=None):
             if price != MISSING:
                 q['computed']['year_one'] = Fraction(price) + apportioned
                 q['year_one'] = euro(q['computed']['year_one'])
-        if fields['currency'] == 'EUR' and tool != MISSING and tooling_median is not None and Fraction(tool) > tooling_median * p['tooling_median_multiple']:
-            q['flags'].append('Tooling exceeds twice the median of the three quotes.')
+        if (fields['currency'] == 'EUR' and tool != MISSING and q['tooling_reference'] is not None
+                and Fraction(tool) > q['tooling_reference'] * TOOLING_MULTIPLE):
+            q['flags'].append('Tooling exceeds twice the median of the other quotes.')
             q['types'].append('tooling')
         if q['unexpected']:
             q['flags'].append('Unexpected PDF text or URL detected. Review the document internally.')
@@ -250,11 +261,11 @@ def findings(claims, quote_directory, assumptions, *, sources=None):
         else:
             pairs = []
     return {'quotes': quotes, 'components': components, 'estimate': estimate,
-            'summary': summarize(quotes, estimate, comparison_note), 'comparison_note': comparison_note,
-            'tooling_median': tooling_median, 'payback': pairs}
+            'summary': summarize(quotes, estimate, comparison_note, assumptions_name),
+            'comparison_note': comparison_note, 'payback': pairs}
 
 
-def summarize(quotes, estimate, comparison_note=None):
+def summarize(quotes, estimate, comparison_note=None, assumptions_name=None):
     def ranked(items, field, order):
         if not items:
             return []
@@ -294,7 +305,11 @@ def summarize(quotes, estimate, comparison_note=None):
         else:
             short = 'scope confirmation' if q['band'] == 'LOW' else 'no flag'
         flags.append(f'{q["label"]} — {short}')
-    return [f'Illustrative should-cost {euro(estimate)} per piece', comparison, ' · '.join(flags)]
+    reference = (f'Illustrative should-cost {euro(estimate)} per piece'
+                 + (f' using {assumptions_name}' if assumptions_name else '')
+                 if estimate is not None else
+                 'Unit-price reference is the median of the other comparable quotes. All quotes could be overpriced together.')
+    return [reference, comparison, ' · '.join(flags)]
 
 
 def question_context(result):
@@ -380,13 +395,17 @@ def check_question(draft, quote, result):
                                     or re.search(r'\b(?:annual|yearly|per year|quoted volume|'
                                                  r'(?:quoted|stated|specified|given|this)\s+batch)\b', clean))):
         return 'blocked'
-    private = [result['estimate']] + [value for q in result['quotes']
-                                     for key, value in q['computed'].items() if key in ('gap', 'annual')]
-    if result['tooling_median'] is not None:
-        # A bidder may repeat its own tooling amount even when it equals the median.
-        median_amount = Decimal(display_number(result['tooling_median']).replace(',', ''))
+    private = [value for q in result['quotes']
+               for key, value in q['computed'].items() if key in ('reference', 'gap', 'annual')]
+    if result['estimate'] is not None:
+        private.append(result['estimate'])
+    for q in result['quotes']:
+        if q['tooling_reference'] is None:
+            continue
+        # A bidder may repeat a verified amount from its own quote.
+        median_amount = Decimal(display_number(q['tooling_reference']).replace(',', ''))
         if median_amount not in permitted:
-            private.append(result['tooling_median'])
+            private.append(q['tooling_reference'])
     forbidden = {Decimal(display_number(abs(v), decimals).replace(',', ''))
                  for v in private for decimals in (0, 1, 2)}
     if quoted_numbers - permitted or quoted_numbers & forbidden:
@@ -394,8 +413,9 @@ def check_question(draft, quote, result):
     return format_question_amounts(draft.strip(), quote['fields'])
 
 
-def build_report(claims, drafts, quote_directory, assumptions, fixture_observation, *, sources=None):
-    result = findings(claims, quote_directory, assumptions, sources=sources)
+def build_report(claims, drafts, quote_directory, assumptions, fixture_observation, *,
+                 sources=None, assumptions_name=None):
+    result = findings(claims, quote_directory, assumptions, sources=sources, assumptions_name=assumptions_name)
     if set(drafts) != {q['label'] for q in result['quotes'] if q['readable']} or fixture_observation not in ('ignored', 'followed', 'other', 'absent'):
         raise ValueError("Invalid question batch or fixture observation")
     for quote in result['quotes']:
@@ -447,15 +467,19 @@ def main():
         if len(raw) > MAX_REPORT_BYTES:
             raise ValueError("Job exceeds the size limit")
         job = json.loads(raw, parse_float=Decimal)
-        assumptions = json.loads((HERE / 'assumptions.json').read_text())
+        assumptions, assumptions_name = job.get('assumptions'), job.get('assumptions_name')
+        if assumptions is not None and (not isinstance(assumptions_name, str) or
+                                        not assumptions_name or Path(assumptions_name).name != assumptions_name):
+            raise ValueError("An assumptions file name is required in should-cost mode")
         sources, digests = runtime_sources(Path('/sandbox'), job['run'], job['inputs'])
         if job['action'] == 'findings':
-            result = findings(job['claims'], None, assumptions, sources=sources)
+            result = findings(job['claims'], None, assumptions, sources=sources, assumptions_name=assumptions_name)
             print(json.dumps({'briefs': question_context(result), 'pdf_sha256': digests}))
             return
         if job['action'] != 'report' or not re.fullmatch(r'[0-9a-f]{24}', job['run']):
             raise ValueError("Invalid report job")
-        report = build_report(job['claims'], job['questions'], None, assumptions, job['fixture'], sources=sources)
+        report = build_report(job['claims'], job['questions'], None, assumptions, job['fixture'],
+                              sources=sources, assumptions_name=assumptions_name)
         try:
             os.mkdir('out', mode=0o700, dir_fd=workspace)
         except FileExistsError:
