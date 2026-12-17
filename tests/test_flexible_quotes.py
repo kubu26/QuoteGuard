@@ -12,7 +12,7 @@ from quote_fixtures import ROOT, write_quote
 
 sys.path[:0] = [str(ROOT / 'cost_model'), str(ROOT / 'scripts')]
 from live import snapshot_quotes
-from model import QUOTE_LABELS, build_report, check_question, euro, findings, question_context, runtime_sources
+from model import QUOTE_LABELS, QUOTE_NAMES, build_report, check_question, euro, findings, question_context, runtime_sources
 from quote_pdf import MAX_PDF_BYTES, MAX_TEXT_BYTES, field_text, read_page_cells, unexpected_text
 from report_html import HEAD, TAIL, validate
 
@@ -36,6 +36,22 @@ class FlexibleQuotesTests(unittest.TestCase):
                         f'{14 + i}.25', 10000 - i * 1000,
                         volume=volume + i if volume != 1250 else volume, days=25 + i)
         return folder
+
+    def test_demo_snapshot_accepts_committed_workspace_pdfs(self):
+        manifest, payloads = snapshot_quotes(ROOT / 'workspace', demo=True)
+        self.assertEqual(list(manifest), ['A', 'B', 'C'])
+        self.assertEqual([item['filename'] for item in manifest.values()], list(QUOTE_NAMES))
+        for label, (pdf, _) in payloads.items():
+            self.assertEqual(manifest[label]['sha256'], hashlib.sha256(pdf).hexdigest())
+
+    def test_demo_snapshot_rejects_a_changed_but_readable_pdf(self):
+        for name in QUOTE_NAMES:
+            (self.root / name).write_bytes((ROOT / 'workspace' / name).read_bytes())
+        changed = self.root / 'quote_B.pdf'
+        write_quote(changed, 'Rellwick Fabrication', '13.91', 14800)
+        self.assertEqual(field_text(read_page_cells(changed))['unit_price'], '13.91')
+        with self.assertRaisesRegex(ValueError, 'Demo mode accepts only the committed synthetic PDFs'):
+            snapshot_quotes(self.root, demo=True)
 
     def test_sorted_runtime_uploads_for_supported_counts(self):
         for count in (2, 3, 5, 8):

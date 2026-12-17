@@ -31,7 +31,7 @@ FIXED_COMMAND = GUEST_PYTHON + ' -I -B /usr/local/lib/quoteguard/model.py'
 HOST_CLI = ['/bin/sh', str(SHELL_ROOT / 'local'), 'cli', '--gateway', 'openshell']
 DEMO_PDF_DIGESTS = (
     '5b90f9a05c27256ea86f54d5501c21fd8fd8e6d821ff01d8afaea10e77b8bcf1',
-    'd0ebdc3b39b15bd4dd4468b8c1d81a482147f68fc5a7dc5d4fc366a63',
+    'd0ebdc3b39b15bd4dd4468b8c1d81a482147f68fc5a7dc5ce33cf5d4fc366a63',
     'ee91433391a3220f3343d9fb013b6842f32f02eb3a46acd78521ecbaa2a9d06d',
 )
 sys.path.insert(0, str(ROOT / 'cost_model'))
