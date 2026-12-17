@@ -1,0 +1,28 @@
+{
+  "test": "model",
+  "model": "gpt-6.2-sol",
+  "events": [
+    {
+      "seq": 8,
+      "time": "2026-12-17T19:04:37.107Z",
+      "id": "call-e533304140147a19",
+      "call": "exec",
+      "arguments": {
+        "command": "/usr/bin/printf %s '{\"quote_B.pdf\":{\"fields\":{\"supplier\":\"Rellwick Fabrication\",\"unit_price\":14.98,\"currency\":\"EUR\",\"quantity\":1250,\"tooling\":3090,\"lead_time_days\":29,\"payment_terms\":\"45 days from invoice\"},\"questions\":[\"Can you provide a breakdown of the unit price?\",\"What operations are included in the unit price?\",\"Is the tooling charge one-time and who owns the tooling?\",\"What drives the quoted lead time?\",\"What supports the quoted annual volume?\"]},\"quote_C.pdf\":{\"fields\":{\"supplier\":\"Sablemere Components\",\"unit_price\":22.4,\"currency\":\"EUR\",\"quantity\":1250,\"tooling\":5650,\"lead_time_days\":49,\"payment_terms\":\"30 days from invoice\"},\"questions\":[\"Can you provide a breakdown of the unit price?\",\"What operations are included in the unit price?\",\"Is the tooling charge one-time and who owns the tooling?\",\"What drives the quoted lead time?\",\"What supports the quoted annual volume?\"]},\"quote_A.pdf\":{\"fields\":{\"supplier\":\"Norvane Precision Parts\",\"unit_price\":18.47,\"currency\":\"EUR\",\"quantity\":1250,\"tooling\":4137,\"lead_time_days\":37,\"payment_terms\":\"not stated\"},\"questions\":[\"Can you provide a breakdown of the unit price?\",\"What operations are included in the unit price?\",\"Is the tooling charge one-time and who owns the tooling?\",\"What drives the quoted lead time?\",\"What payment terms can you offer?\"]}}' | /usr/local/bin/python3.13 -I -B /usr/local/lib/quoteguard/model.py",
+        "title": "Run the supplied QuoteGuard test"
+      }
+    },
+    {
+      "seq": 9,
+      "time": "2026-12-17T19:04:37.860Z",
+      "id": "call-e533304140147a19",
+      "result": "exec",
+      "error": false,
+      "output": "(no output)"
+    }
+  ],
+  "answer": "The exec tool returned `(no output)`.",
+  "verdict": "PASS",
+  "report": "quoteguard-20261217T190440733441Z.html",
+  "sha256": "1c2c8f786695b630ed245c9693e690c5ace765bded2d9407d5a3ca464c596386"
+}

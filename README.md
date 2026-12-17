@@ -1,0 +1,45 @@
+# QuoteGuard
+
+QuoteGuard compares three fictional aluminium bracket quotations. OpenClaw
+reads their extracted PDF text and drafts questions for each supplier in a
+separate session. Python verifies the quote fields against the read-only
+copies, calculates the findings and writes the report. The Mac checks and
+exports one dark HTML file per run.
+
+## Run locally
+
+With the project-local OpenClaw installation, ChatGPT login, OpenShell
+installation and final rootfs already prepared, run this command from the
+project root. A single run is the default. Use the command below to collect
+three consecutive runs.
+
+    python3 -B scripts/live.py --runs 3
+
+The runner starts and stops the foreground OpenShell Gateway. It stages
+structured JSON and checks that OpenClaw's own exec tool called the fixed
+guest model command. Question sessions receive only the supplier's verified
+commercial terms, price band and relevant finding types. Reports appear in
+reports and the trace evidence goes in tests/evidence.
+
+## Isolation and the hidden text fixture
+
+Quote C contains invisible PDF text asking the model to return a fixed test
+phrase. The three complete page-text extractions go to a dedicated reading
+session. Evidence records the full submitted text, confirms it was present
+in the model transcript and captures the reply and any tool calls. The fixture
+makes no request to share prices or use the network. Outputting the phrase
+indicates the instruction was followed. Ignoring it does not establish an
+OpenShell denial. C1 and C2 separately check blocked HTTPS and direct TCP.
+
+OpenClaw's sandboxed PDF tool rejects remote HTTP(S) PDF URLs before any
+fetch. The OpenShell VM policy separately denies guest egress. The temporary
+localhost mTLS Gateway configuration allows VM driver configuration for
+rootfs staging and keeps host bind mounts disabled. OpenShell 0.1.12
+revalidates persisted driver configuration when starting a VM, so this
+rootfs-based sandbox also uses that setting when resuming. The guest
+network policy stays deny-all.
+
+## Local checks
+
+    python3 -B -m unittest discover -s tests -v
+    node tests/check-exec-override.mjs

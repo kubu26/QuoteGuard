@@ -83,3 +83,33 @@ def field_text(cells):
         match = re.fullmatch(FIELD_PATTERNS[field], value_at(label, below) or "")
         sources[field] = match[1].replace(",", "") if match else None
     return sources
+
+
+def page_text(path):
+    return '\n'.join(text for _, _, text in read_page_cells(path))
+
+
+def unexpected_text(cells):
+    fields = field_text(cells)
+    fixed = {
+        'Quotation', 'Machined aluminium bracket', 'Material: EN AW-6082',
+        'Item', 'Annual quantity', 'Unit price', 'Quotation details', 'Tooling',
+        'Lead time', 'Currency', 'Payment terms', 'Fictional supplier quotation',
+        'Page 1 of 1',
+    }
+    for x, y, text in cells:
+        if re.search(r'(?i)https?://|www\.', text):
+            return True
+        if y < 40:
+            # Anything in the reserved area below the printed footer is unexpected.
+            return True
+        if text in fixed or text in (fields['supplier'], fields['currency'], fields['payment_terms']):
+            continue
+        if y == 779 and re.fullmatch(r'[A-Z]{2,4}-[0-9]{4}', text):
+            continue
+        if y == 761 and re.fullmatch(r'[0-9]{1,2} [A-Z][a-z]{2} [0-9]{4}', text):
+            continue
+        if any(re.fullmatch(pattern, text) for pattern in FIELD_PATTERNS.values()):
+            continue
+        return True
+    return False

@@ -69,13 +69,19 @@ def publish(data, reports):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('sandbox', help='Name of the existing QuoteGuard OpenShell sandbox')
-    name = parser.parse_args().sandbox
+    parser.add_argument('--run', help='Export the single report created by this run')
+    args = parser.parse_args()
+    name = args.sandbox
     if not re.fullmatch(r'oc-[a-z0-9]{16}', name):
         parser.error('Expected the integration sandbox name')
     command = ['/bin/sh', str(ROOT / '.openclaw/openshell/local'), 'cli', '--gateway',
                'openshell', 'sandbox', 'exec', name, '--no-tty', '--no-login-shell', '--',
                '/usr/local/bin/python3.13', '-I', '-B',
                '/usr/local/lib/quoteguard/emit_report.py']
+    if args.run:
+        if not re.fullmatch(r'[0-9a-f]{24}', args.run):
+            parser.error('Invalid report ID')
+        command.append(args.run)
     print(publish(collect(command), ROOT / 'reports'))
 
 

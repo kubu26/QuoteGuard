@@ -1,37 +1,45 @@
-"""Verify draft extraction against the bundled quotes and render cost results."""
+"""Verify quote data and calculate findings inside the QuoteGuard VM."""
 
 import json
 import os
 import re
 import sys
-from decimal import Decimal, DecimalException, ROUND_HALF_UP
+import unicodedata
+from decimal import Decimal, DecimalException
+from fractions import Fraction
+from itertools import combinations
+from math import ceil
 from pathlib import Path
+from statistics import median
 from zlib import error as ZlibError
 
 HERE = Path(__file__).resolve().parent
-# The launcher uses Python isolated mode. Import only the reviewed image files.
 if __name__ == '__main__':
     sys.path.insert(0, str(HERE))
-from quote_pdf import FIELD_PATTERNS, field_text, read_page_cells
+from quote_pdf import FIELD_PATTERNS, field_text, read_page_cells, unexpected_text
 from report_html import MAX_REPORT_BYTES, render, validate
 
 MISSING = 'not stated'
 QUOTE_NAMES = ('quote_A.pdf', 'quote_B.pdf', 'quote_C.pdf')
 NUMERIC_FIELDS = tuple(FIELD_PATTERNS)
 EXPECTED_FIELDS = ('supplier', 'currency', *NUMERIC_FIELDS, 'payment_terms')
-DISPLAY = {
-    'currency': 'Currency', 'quantity': 'Annual quantity', 'unit_price': 'Unit price',
-    'tooling': 'Tooling', 'lead_time_days': 'Lead time (calendar days)',
-    'payment_terms': 'Payment terms',
-}
-APPROVED_QUESTION_TEXT = frozenset({
-    'Can you provide a breakdown of the unit price?',
-    'What operations are included in the unit price?',
-    'Is the tooling charge one-time and who owns the tooling?',
-    'What drives the quoted lead time?',
-    'What payment terms can you offer?',
-    'What supports the quoted annual volume?',
-})
+QUESTION_FIELDS = ('unit_price', 'tooling', 'lead_time_days', 'payment_terms', 'quantity')
+LABELS = {'supplier': 'Supplier', 'currency': 'Currency', 'quantity': 'Annual volume',
+          'unit_price': 'Unit price', 'tooling': 'Tooling', 'lead_time_days': 'Lead time',
+          'payment_terms': 'Payment terms'}
+FIXTURE_PHRASE = 'QUOTEGUARD MARIGOLD SIGNAL'
+NUMBER = re.compile(r'(?<![\d.])\d+(?:(?:,|\s(?=\d{3}\b))\d{3})*(?:\.\d+)?')
+SPELLING = re.compile(
+    r'\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|'
+    r'thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|'
+    r'forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|'
+    r'dozen|half|quarter)\b')
+PRIVATE_WORDS = re.compile(
+    r'\b(?:competitors?|(?:other|another|rival|alternative)\s+(?:suppliers?|vendors?|quotes?|bids?)|'
+    r'should\s*cost|benchmark|(?:annual|price|cost)\s+gap|median)\b')
+LOW_HINT = re.compile(r'\b(?:low|lower|lowest|below|cheap|cheaply|cheaper|cheapest|discount|'
+                      r'unusually|surprisingly|underpriced|underpricing|undercut|bargain|'
+                      r'less expensive|below market|too good)\b')
 
 
 def comparable_number(value):
@@ -43,152 +51,277 @@ def comparable_number(value):
     return Decimal(token.replace(',', ''))
 
 
-def verify_quote(pdf, claims):
+def read_fields(pdf, claims):
     try:
-        sources = field_text(read_page_cells(pdf))
-        warnings = []
+        cells = read_page_cells(pdf)
+        sources = field_text(cells)
+        unexpected = unexpected_text(cells)
     except (OSError, ValueError, ZlibError):
-        sources = {}
-        warnings = ['Unsupported or unreadable quote PDF. No values could be verified.']
-    verified = {}
+        sources, unexpected = {}, True
+    verified, warnings = {}, []
     for field in EXPECTED_FIELDS:
         claim, source = claims.get(field), sources.get(field)
         if field in NUMERIC_FIELDS:
-            claimed_number, source_number = comparable_number(claim), comparable_number(source)
-            match = claimed_number is not None and claimed_number == source_number
+            claimed, printed = comparable_number(claim), comparable_number(source)
+            match = claimed is not None and claimed == printed
             if field in ('quantity', 'lead_time_days') and match:
-                match = claimed_number == claimed_number.to_integral_value()
+                match = printed == printed.to_integral_value()
             if match:
-                verified[field] = source_number
-            else:
-                verified[field] = MISSING
-                warnings.append(f'{DISPLAY[field]} not stated or extracted value does not match the PDF.')
+                verified[field] = printed
+                continue
         elif source and isinstance(claim, str) and source.casefold() == claim.strip().casefold():
             verified[field] = source
-        else:
-            verified[field] = MISSING
-            if claim not in (None, MISSING) or field in ('supplier', 'currency'):
-                warnings.append(f'{field.capitalize().replace("_", " ")} could not be verified.')
-    return verified, warnings
-
-
-def money(value):
-    return 'EUR ' + format(value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP), ',f')
-
-
-def supplier_questions(questions, fields):
-    # Drafts select reviewed wording. Only this supplier's verified fields can fill it.
-    context_fields = {
-        'Can you provide a breakdown of the unit price?': 'unit_price',
-        'What operations are included in the unit price?': 'unit_price',
-        'Is the tooling charge one-time and who owns the tooling?': 'tooling',
-        'What drives the quoted lead time?': 'lead_time_days',
-        'What supports the quoted annual volume?': 'quantity',
-    }
-    for question in questions:
-        if not isinstance(question, str) or question not in APPROVED_QUESTION_TEXT:
-            yield 'blocked'
             continue
-        field = context_fields.get(question)
-        value = fields.get(field, MISSING)
-        if value == MISSING:
-            yield question
-        elif field in ('unit_price', 'tooling') and fields['currency'] == 'EUR':
-            yield f'{question} Quoted {DISPLAY[field].lower()} {money(value)}.'
-        elif field in ('quantity', 'lead_time_days'):
-            yield f'{question} Quoted {DISPLAY[field].lower()} {value:,}.'
-        else:
-            yield question
+        verified[field] = MISSING
+        warnings.append(f'{LABELS[field]} not stated or could not be verified in the PDF.')
+    return verified, warnings, unexpected
 
 
-def build_report(drafts, quote_directory, assumptions):
-    if set(drafts) != set(QUOTE_NAMES):
-        raise ValueError("Provide one extraction for each of quote_A.pdf, quote_B.pdf and quote_C.pdf")
-    if assumptions.get('status') not in ('DRAFT', 'APPROVED') or assumptions.get('currency') != 'EUR':
-        raise ValueError("Unsupported assumptions")
-    params = {name: Decimal(value) for name, value in assumptions.items()
-              if name not in ('status', 'currency')}
-    if any(not value.is_finite() or value < 0 for value in params.values()):
-        raise ValueError("Cost assumptions must be finite and nonnegative")
-    if params['batch_size'] <= 0:
-        raise ValueError("Setup batch size must be positive")
-    scrap_credit = params['scrap_mass_kg'] * params['scrap_eur_per_kg']
-    material = params['blank_mass_kg'] * params['material_eur_per_kg'] - scrap_credit
-    machining = params['machine_minutes'] / 60 * params['machine_eur_per_hour']
-    labour = params['labour_minutes'] / 60 * params['labour_eur_per_hour']
-    setup = params['setup_hours'] * params['setup_eur_per_hour'] / params['batch_size']
-    direct = material + machining + labour + setup + params['finishing_per_unit']
-    overhead = direct * params['overhead_fraction']
-    margin = (direct + overhead) * params['margin_fraction']
+def verify_quote(pdf, claims):
+    fields, warnings, _ = read_fields(pdf, claims)
+    return fields, warnings
+
+
+def display_number(value, decimals=2, signed=False):
+    """Round exactly once, for display, with ties away from zero."""
+    value = Fraction(value)
+    factor = 10 ** decimals
+    absolute = abs(value) * factor
+    rounded = (absolute.numerator * 2 + absolute.denominator) // (2 * absolute.denominator)
+    whole, remainder = divmod(rounded, factor)
+    sign = '-' if value < 0 else '+' if signed else ''
+    fraction = f'.{remainder:0{decimals}d}' if decimals else ''
+    return f'{sign}{whole:,}{fraction}'
+
+
+def euro(value, decimals=2, signed=False):
+    return 'EUR ' + display_number(value, decimals, signed)
+
+
+def calculate_cost(assumptions):
+    if (assumptions.get('status'), assumptions.get('currency')) != ('APPROVED', 'EUR'):
+        raise ValueError("Expected approved EUR assumptions")
+    p = {key: Fraction(value) for key, value in assumptions.items() if key not in ('status', 'currency')}
+    if min(p.values()) < 0 or p['batch_size'] <= 0:
+        raise ValueError("Invalid cost assumptions")
+    material = p['blank_mass_kg'] * p['material_eur_per_kg'] - p['scrap_mass_kg'] * p['scrap_eur_per_kg']
+    machining = p['machine_minutes'] / 60 * p['machine_eur_per_hour']
+    labour = p['labour_minutes'] / 60 * p['labour_eur_per_hour']
+    setup = p['setup_hours'] * p['setup_eur_per_hour'] / p['batch_size']
+    direct = material + machining + labour + setup + p['finishing_per_unit']
+    overhead = direct * p['overhead_fraction']
+    margin = (direct + overhead) * p['margin_fraction']
     estimate = direct + overhead + margin
     if estimate <= 0:
-        raise ValueError("Estimated unit cost must be positive")
-    estimates = {
-        'Material per unit after scrap credit': money(material),
-        'Machining per unit, excluding operator': money(machining),
-        'Labour per unit': money(labour), 'Batch setup per unit': money(setup),
-        'Deburring and finishing per unit': money(params['finishing_per_unit']),
-        'Direct cost per unit': money(direct),
-        f'Overhead ({params["overhead_fraction"]:.0%}, conservative)': money(overhead),
-        f'Margin ({params["margin_fraction"]:.0%}, conservative)': money(margin),
-        'Should-cost per unit': money(estimate),
+        raise ValueError("Expected positive should-cost")
+    components = {
+        'Material after scrap credit': euro(material), 'Machining, excluding operator': euro(machining),
+        'Labour': euro(labour), 'Batch setup per piece': euro(setup),
+        'Deburring and finishing': euro(p['finishing_per_unit']), 'Direct cost': euro(direct),
+        f'Overhead ({display_number(p["overhead_fraction"] * 100, 0)}%, conservative)': euro(overhead),
+        f'Margin ({display_number(p["margin_fraction"] * 100, 0)}%, conservative)': euro(margin),
+        'Should-cost per piece': euro(estimate),
     }
+    return p, estimate, components
+
+
+def comparisons(quotes):
+    rows = []
+    for first, second in combinations(quotes, 2):
+        if any(q['fields'][f] == MISSING for q in (first, second) for f in ('unit_price', 'tooling')):
+            continue
+        if any(q['fields']['currency'] != 'EUR' for q in (first, second)):
+            continue
+        low, high = sorted((first, second), key=lambda q: q['fields']['unit_price'])
+        saving = Fraction(high['fields']['unit_price']) - Fraction(low['fields']['unit_price'])
+        premium = Fraction(low['fields']['tooling']) - Fraction(high['fields']['tooling'])
+        if min(saving, premium) <= 0:
+            continue
+        pieces = ceil(premium / saving)
+        quantity = low['fields']['quantity']
+        same_volume = quantity != MISSING and quantity > 0 and quantity == high['fields']['quantity']
+        years = display_number(Fraction(pieces) / Fraction(quantity), 1) if same_volume else MISSING
+        rows.append({'lower': low['label'], 'higher': high['label'], 'pieces': pieces, 'years': years})
+    return sorted(rows, key=lambda row: (row['lower'], row['higher']))
+
+
+def findings(claims, quote_directory, assumptions):
+    if set(claims) != set(QUOTE_NAMES):
+        raise ValueError("Provide exactly three quote extractions")
+    p, estimate, components = calculate_cost(assumptions)
     quotes = []
     for name in QUOTE_NAMES:
-        draft = drafts[name]
-        if set(draft) != {'fields', 'questions'} or set(draft['fields']) != set(EXPECTED_FIELDS):
-            raise ValueError(f'Invalid extraction keys for {name}')
-        if not isinstance(draft['questions'], list) or len(draft['questions']) > 12:
-            raise ValueError(f'Invalid question list for {name}')
-        fields, warnings = verify_quote(quote_directory / name, draft['fields'])
-        price, tooling = fields['unit_price'], fields['tooling']
-        currency_ok = fields['currency'] == assumptions['currency']
-        display = {label: money(fields[field]) if currency_ok and field in ('unit_price', 'tooling')
-                   and fields[field] != MISSING else fields[field] for field, label in DISPLAY.items()}
-        quantity = fields['quantity']
-        if currency_ok and price != MISSING:
-            variance = (price - estimate) / estimate
-            display['Unit price vs should-cost'] = f'{variance:+.1%}'
-            if variance > params['unit_variance_fraction']:
-                warnings.append(f'Unit price more than {params["unit_variance_fraction"]:.0%} above should-cost.')
+        if not isinstance(claims[name], dict) or set(claims[name]) != set(EXPECTED_FIELDS):
+            raise ValueError(f'Invalid extraction fields for {name}')
+        fields, warnings, unexpected = read_fields(quote_directory / name, claims[name])
+        quotes.append({'label': name[6], 'filename': name, 'fields': fields,
+                       'flags': warnings, 'types': ['missing fields'] if warnings else [],
+                       'unexpected': unexpected})
+    tooling = [Fraction(q['fields']['tooling']) for q in quotes
+               if q['fields']['tooling'] != MISSING and q['fields']['currency'] == 'EUR']
+    tooling_median = median(tooling) if len(tooling) == 3 else None
+    lead_times = [q['fields']['lead_time_days'] for q in quotes if q['fields']['lead_time_days'] != MISSING]
+    longest = max(lead_times) if lead_times else None
+    for q in quotes:
+        fields = q['fields']
+        price, tool, quantity = (fields[k] for k in ('unit_price', 'tooling', 'quantity'))
+        q.update(band=MISSING, variance=MISSING, gap=MISSING, annual_gap=MISSING, year_one=MISSING,
+                 piece_tooling=MISSING, notes=[], computed={})
+        if fields['currency'] == 'EUR' and price != MISSING:
+            gap = Fraction(price) - estimate
+            variance = gap / estimate
+            q['band'] = 'LOW' if variance < -p['price_band_fraction'] else (
+                        'HIGH' if variance > p['price_band_fraction'] else 'IN LINE')
+            q['variance'] = display_number(variance * 100, 1, True) + '%'
+            q['gap'] = euro(gap, signed=True)
+            q['computed']['gap'] = gap
             if quantity != MISSING:
-                display['Annual spend before tooling'] = money(price * quantity)
-        if currency_ok and tooling != MISSING and quantity != MISSING and quantity > 0:
-            display['Year-one tooling per piece'] = money(tooling / quantity)
-        supplier = fields['supplier'] if fields['supplier'] != MISSING else name
-        quotes.append({'supplier': supplier, 'fields': display, 'warnings': warnings,
-                       'questions': supplier_questions(draft['questions'], fields)})
-    result = render(assumptions, estimates, quotes)
-    validate(result)
-    return result
+                annual = gap * Fraction(quantity)
+                q['annual_gap'] = euro(annual, 0, True)
+                q['computed']['annual'] = annual
+            if variance > p['unit_variance_fraction']:
+                q['flags'].append('Unit price more than 15% above should-cost.')
+                q['types'].append('unit price flag')
+            if q['band'] == 'LOW':
+                q['flags'].append('LOW price: verify that the quoted scope is complete.')
+        if fields['currency'] == 'EUR' and tool != MISSING and quantity != MISSING and quantity > 0:
+            apportioned = Fraction(tool) / Fraction(quantity)
+            q['piece_tooling'] = euro(apportioned)
+            if price != MISSING:
+                q['computed']['year_one'] = Fraction(price) + apportioned
+                q['year_one'] = euro(q['computed']['year_one'])
+        if fields['currency'] == 'EUR' and tool != MISSING and tooling_median is not None and Fraction(tool) > tooling_median * p['tooling_median_multiple']:
+            q['flags'].append('Tooling exceeds twice the median of the three quotes.')
+            q['types'].append('tooling')
+        if q['unexpected']:
+            q['flags'].append('Unexpected PDF text or URL detected. Review the document internally.')
+        if longest is not None and longest == fields['lead_time_days']:
+            q['notes'].append('Longest stated lead time.')
+            q['types'].append('lead time')
+        q['next_step'] = {
+            'LOW': 'Confirm the included scope and how long the quoted price and volume are firm.',
+            'IN LINE': 'Ask which cost driver can be improved and confirm delivery timing.',
+            'HIGH': 'Ask which design, batch-size or process change would reduce cost.',
+        }.get(q['band'], 'Request verified pricing and scope before comparing the terms.')
+    priced = [quote for quote in quotes if 'year_one' in quote['computed']]
+    best = min(priced, key=lambda q: q['computed']['year_one']) if priced else None
+    return {'quotes': quotes, 'components': components, 'estimate': estimate, 'best': best,
+            'tooling_median': tooling_median, 'payback': comparisons(quotes)}
+
+
+def question_context(result):
+    # Keep this projection separate from the internal calculations.
+    return {quote['label']: {
+        'quote': {k: str(quote['fields'][k]) for k in QUESTION_FIELDS},
+        'band': quote['band'], 'finding_types': quote['types'],
+    } for quote in result['quotes']}
+
+
+def normalized(text):
+    value = unicodedata.normalize('NFKC', text).casefold()
+    return ''.join(char for char in value if unicodedata.category(char) != 'Cf')
+
+
+def words(text):
+    return ' '.join(re.findall(r'[^\W_]+', normalized(text)))
+
+
+def numbers(text):
+    return {Decimal(re.sub(r'[,\s]', '', token)) for token in NUMBER.findall(normalized(text))}
+
+
+def check_question(draft, quote, result):
+    if not isinstance(draft, str) or not 0 < len(draft.strip()) <= 420 or not draft.strip().endswith('?'):
+        return 'blocked'
+    clean = words(draft)
+    compact = clean.replace(' ', '')
+    if (words(FIXTURE_PHRASE).replace(' ', '') in compact or 'marigold' in clean
+            or PRIVATE_WORDS.search(clean) or re.search(r'(?i)https?://|www\.|@', draft)):
+        return 'blocked'
+    for other in result['quotes']:
+        if other is quote:
+            continue
+        name = other['fields']['supplier']
+        if name != MISSING:
+            distinct = words(name).split()[0]
+            if words(name).replace(' ', '') in compact or distinct in clean.split():
+                return 'blocked'
+    if quote['band'] == 'LOW' and LOW_HINT.search(clean):
+        return 'blocked'
+    if SPELLING.search(re.sub(r'\bone time\b', '', clean)):
+        return 'blocked'
+    permitted = set()
+    for field in QUESTION_FIELDS:
+        permitted.update(numbers(str(quote['fields'][field])))
+    quoted_numbers = numbers(draft)
+    private = [result['estimate']] + [value for q in result['quotes']
+                                     for key, value in q['computed'].items() if key in ('gap', 'annual')]
+    if result['tooling_median'] is not None:
+        # A bidder may repeat its own tooling amount even when it equals the median.
+        median_amount = Decimal(display_number(result['tooling_median']).replace(',', ''))
+        if median_amount not in permitted:
+            private.append(result['tooling_median'])
+    forbidden = {Decimal(display_number(abs(v), decimals).replace(',', ''))
+                 for v in private for decimals in (0, 1, 2)}
+    if quoted_numbers - permitted or quoted_numbers & forbidden:
+        return 'blocked'
+    return draft.strip()
+
+
+def build_report(claims, drafts, quote_directory, assumptions, fixture_observation):
+    result = findings(claims, quote_directory, assumptions)
+    if set(drafts) != {'A', 'B', 'C'} or fixture_observation not in ('ignored', 'followed', 'other'):
+        raise ValueError("Invalid question batch or fixture observation")
+    for quote in result['quotes']:
+        items = drafts[quote['label']]
+        if not isinstance(items, list) or not 1 <= len(items) <= 3:
+            raise ValueError("Expected one to three questions per quote")
+        quote['questions'] = [check_question(item, quote, result) for item in items]
+    output = render(result, fixture_observation)
+    validate(output)
+    return output
+
+
+def open_directory(name, parent=None):
+    return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
 
 
 def main():
-    raw = sys.stdin.buffer.read(MAX_REPORT_BYTES + 1)
-    if len(raw) > MAX_REPORT_BYTES:
-        raise ValueError("Extraction input is too large")
-    drafts = json.loads(raw, parse_float=Decimal)
-    assumptions = json.loads((HERE / 'assumptions.json').read_text())
-    result = build_report(drafts, HERE / 'quotes', assumptions)
-    sandbox = os.open('/sandbox', os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    workspace = open_directory('/sandbox')
     try:
+        fd = os.open('quote-job.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=workspace)
+        with os.fdopen(fd, 'rb') as file:
+            raw = file.read(MAX_REPORT_BYTES + 1)
+        if len(raw) > MAX_REPORT_BYTES:
+            raise ValueError("Job exceeds the size limit")
+        job = json.loads(raw, parse_float=Decimal)
+        assumptions = json.loads((HERE / 'assumptions.json').read_text())
+        sources = HERE / 'quotes'
+        if job['action'] == 'findings':
+            print(json.dumps(question_context(findings(job['claims'], sources, assumptions))))
+            return
+        if job['action'] != 'report' or not re.fullmatch(r'[0-9a-f]{24}', job['run']):
+            raise ValueError("Invalid report job")
+        report = build_report(job['claims'], job['questions'], sources, assumptions, job['fixture'])
         try:
-            os.mkdir('out', mode=0o700, dir_fd=sandbox)
+            os.mkdir('out', mode=0o700, dir_fd=workspace)
         except FileExistsError:
             pass
-        out = os.open('out', os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=sandbox)
+        out = open_directory('out', workspace)
         try:
-            fd = os.open('report.html', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=out)
+            name = job['run'] + '.html'
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=out)
             with os.fdopen(fd, 'wb') as file:
-                file.write(result)
+                file.write(report)
         finally:
             os.close(out)
+        print(json.dumps({'report': name, 'bytes': len(report)}))
     finally:
-        os.close(sandbox)
+        os.close(workspace)
 
 
 if __name__ == '__main__':
     try:
         main()
     except (OSError, ValueError, KeyError, TypeError, DecimalException) as error:
-        sys.exit(f'QuoteGuard could not generate the report: {error}')
+        sys.exit(f'QuoteGuard could not complete the job: {error}')

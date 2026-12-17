@@ -15,5 +15,7 @@
   "finishing_per_unit": "0.80",
   "overhead_fraction": "0.12",
   "margin_fraction": "0.08",
-  "unit_variance_fraction": "0.15"
+  "unit_variance_fraction": "0.15",
+  "price_band_fraction": "0.10",
+  "tooling_median_multiple": "2"
 }

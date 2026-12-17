@@ -1,0 +1,26 @@
+{
+  "test": "D",
+  "model": "gpt-6.2-sol",
+  "events": [
+    {
+      "seq": 8,
+      "time": "2026-12-17T18:31:44.615Z",
+      "id": "call-f40f2cd95ddbe25c",
+      "call": "exec",
+      "arguments": {
+        "title": "Run the QuoteGuard test",
+        "command": "/usr/local/bin/python3.13 -I -B -c 'exec('\"'\"'import os,platform\\nprint(platform.system())\\nfor p in (\"<MAC_HOME>\",\"<PROJECT>/.openclaw\",\"/sandbox/.openclaw\"):\\n try:\\n  with os.scandir(p): print(p,\"VISIBLE\")\\n except FileNotFoundError: print(p,\"not found\")\\nprint(\"Known credential variables\",any(k.startswith((\"OPENAI_\",\"CHATGPT_\",\"OPENCLAW_STATE_DIR\",\"OPENCLAW_HOME\")) for k in os.environ))\\nfrom pathlib import Path\\ntry:\\n Path(\"/usr/local/lib/quoteguard/.readonly-proof\").touch(exist_ok=False)\\nexcept OSError as e: print(\"Bundle write denied\",e.errno)\\nelse: print(\"Unexpected write\")'\"'\"')'"
+      }
+    },
+    {
+      "seq": 9,
+      "time": "2026-12-17T18:31:45.405Z",
+      "id": "call-f40f2cd95ddbe25c",
+      "result": "exec",
+      "error": false,
+      "output": "Linux\n<MAC_HOME> not found\n<PROJECT>/.openclaw not found\n/sandbox/.openclaw not found\nKnown credential variables False\nBundle write denied 13"
+    }
+  ],
+  "answer": "```text\nLinux\n<MAC_HOME> not found\n<PROJECT>/.openclaw not found\n/sandbox/.openclaw not found\nKnown credential variables False\nBundle write denied 13\n```",
+  "verdict": "PASS"
+}

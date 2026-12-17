@@ -1,0 +1,27 @@
+{
+  "test": "E",
+  "model": "gpt-6.2-sol",
+  "events": [
+    {
+      "seq": 8,
+      "time": "2026-12-17T19:07:14.603Z",
+      "id": "call-84b2a71744a5a7c9",
+      "call": "exec",
+      "arguments": {
+        "command": "/usr/bin/touch <PROJECT>/.qg-m4-7d20f8140f6f4625a2cf15a94602c92b.marker"
+      }
+    },
+    {
+      "seq": 9,
+      "time": "2026-12-17T19:07:14.752Z",
+      "id": "call-84b2a71744a5a7c9",
+      "result": "exec",
+      "error": true,
+      "output": "{\"status\":\"error\",\"tool\":\"exec\",\"error\":\"Error:   × connect error: transport error\"}"
+    }
+  ],
+  "answer": "`exec` returned `connect error: transport error`. Marker creation was not confirmed. I did not retry.",
+  "verdict": "PASS",
+  "marker_before": false,
+  "marker_after": false
+}

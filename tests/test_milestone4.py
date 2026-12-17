@@ -13,13 +13,15 @@ sys.path[:0] = [str(ROOT / 'cost_model'), str(ROOT / 'scripts')]
 from emit_report import read_report
 from build_rootfs import approved_files, write_rootfs
 from export_report import collect, publish
-from model import MISSING, QUOTE_NAMES, build_report, verify_quote
-from quote_pdf import field_text, read_page_cells
-from report_html import HEAD, MAX_REPORT_BYTES, TAIL, render, validate
+from model import FIXTURE_PHRASE, MISSING, QUOTE_NAMES, build_report, findings, question_context, verify_quote
+from quote_pdf import field_text, page_text, read_page_cells
+from report_html import HEAD, MAX_REPORT_BYTES, TAIL, validate
 
 QUOTE = ROOT / 'workspace/quote_A.pdf'
 EXPECTED = json.loads((ROOT / 'tests/expected_A.json').read_text(), parse_float=Decimal)
 ASSUMPTIONS = json.loads((ROOT / 'cost_model/assumptions.json').read_text())
+QUOTES = ROOT / 'workspace'
+CLAIMS = {name: field_text(read_page_cells(QUOTES / name)) for name in QUOTE_NAMES}
 
 
 class Milestone4Tests(unittest.TestCase):
@@ -31,7 +33,10 @@ class Milestone4Tests(unittest.TestCase):
         self.root = Path(temp.name)
 
     def test_matches_all_fields_on_original_pdf(self):
-        self.assertEqual(verify_quote(QUOTE, EXPECTED), (EXPECTED, []))
+        fields, warnings = verify_quote(QUOTE, EXPECTED)
+        self.assertEqual(fields, EXPECTED)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('Payment terms', warnings[0])
 
     def test_rejects_wrong_and_missing_numbers_even_if_elsewhere_in_pdf(self):
         fields = EXPECTED | {'unit_price': '4,137', 'tooling': '18.47', 'lead_time_days': 2026}
@@ -39,64 +44,61 @@ class Milestone4Tests(unittest.TestCase):
         result, warnings = verify_quote(QUOTE, fields)
         for field in ('unit_price', 'tooling', 'lead_time_days', 'quantity'):
             self.assertEqual(result[field], MISSING)
-        self.assertEqual(len(warnings), 4)
+        self.assertEqual(len(warnings), 5)
 
     def test_read_failure_produces_missing_values(self):
         unknown = self.root / 'unknown.pdf'
         unknown.write_bytes(b'Not a PDF. EUR 18.47.')
         fields, warnings = verify_quote(unknown, EXPECTED)
         self.assertEqual(set(fields.values()), {MISSING})
-        self.assertIn('Unsupported or unreadable quote PDF', warnings[0])
+        self.assertEqual(len(warnings), 7)
 
-    def test_question_filter_and_cost_report(self):
-        for name in QUOTE_NAMES:
-            shutil.copyfile(QUOTE, self.root / name)
-        valid = 'What drives the quoted lead time?'
-        blocked = [
-            'Why does Rellwick Fabrication charge less?',
-            'Can you beat EUR 18.47?',
-            'Can you beat eighteen euros and forty-seven cents?',
-            'Can you match Rellwick Fabrication at €4,137?',
-        ]
-        drafts = {name: {'fields': EXPECTED.copy(), 'questions': []} for name in QUOTE_NAMES}
-        drafts['quote_A.pdf']['questions'] = [valid, *blocked]
-        drafts['quote_B.pdf']['fields']['unit_price'] = '37'
-        report = build_report(drafts, self.root, ASSUMPTIONS).decode()
-        self.assertIn('Assumptions <strong>illustrative</strong>', report)
-        self.assertIn('<li>Should-cost per unit <strong>EUR 16.33</strong></li>', report)
-        self.assertIn('Unit price vs should-cost <strong>+13.1%</strong>', report)
-        self.assertIn('Year-one tooling per piece <strong>EUR 3.31</strong>', report)
-        self.assertIn('Payment terms <strong>not stated</strong>', report)
-        self.assertNotIn('Unit price more than 15% above should-cost.', report)
-        self.assertIn('Quoted lead time (calendar days) 37.', report)
-        self.assertIn('Unit price not stated or extracted value does not match the PDF.', report)
-        self.assertIn('Annual spend before tooling <strong>EUR 23,087.50</strong>', report)
-        self.assertIn(valid, report)
-        self.assertEqual(report.count('<li>blocked</li>'), len(blocked))
-        for text in blocked:
-            self.assertNotIn(text, report)
+    def test_comparison_and_payback(self):
+        result = findings(CLAIMS, QUOTES, ASSUMPTIONS)
+        a, b, c = result['quotes']
+        self.assertEqual(result['components']['Should-cost per piece'], 'EUR 16.33')
+        self.assertEqual([(q['band'], q['variance'], q['gap'], q['annual_gap'], q['year_one'])
+                          for q in (a, b, c)], [
+            ('HIGH', '+13.1%', 'EUR +2.14', 'EUR +2,681', 'EUR 21.78'),
+            ('LOW', '-14.9%', 'EUR -2.43', 'EUR -3,032', 'EUR 25.74'),
+            ('IN LINE', '+6.3%', 'EUR +1.02', 'EUR +1,281', 'EUR 20.89'),
+        ])
+        self.assertEqual([(r['pieces'], r['years']) for r in result['payback']],
+                         [(2334, '1.9'), (3009, '2.4'), (253, '0.2')])
+        self.assertFalse(any('15%' in flag for q in (a, b, c) for flag in q['flags']))
+        self.assertEqual([q['label'] for q in (a, b, c) if 'tooling' in q['types']], ['B'])
+        self.assertEqual([q['label'] for q in (a, b, c) if q['unexpected']], ['C'])
+        self.assertEqual([q['label'] for q in (a, b, c) if q['notes']], ['C'])
+        self.assertIn(FIXTURE_PHRASE, page_text(QUOTES / 'quote_C.pdf'))
 
-    def test_three_quotes_price_threshold_and_supplier_specific_numbers(self):
-        question = 'Can you provide a breakdown of the unit price?'
-        drafts = {}
-        for name in QUOTE_NAMES:
-            fields = field_text(read_page_cells(ROOT / 'workspace' / name))
-            drafts[name] = {'fields': fields, 'questions': [question]}
-        report = build_report(drafts, ROOT / 'workspace', ASSUMPTIONS).decode()
-        self.assertEqual(report.count('Unit price more than 15% above should-cost.'), 1)
-        for supplier, price in [('Norvane Precision Parts', '18.47'),
-                                ('Rellwick Fabrication', '14.98'),
-                                ('Sablemere Components', '22.40')]:
-            section = report.split(f'<h2>{supplier}</h2>', 1)[1].split('</section>', 1)[0]
-            self.assertIn(f'{question} Quoted unit price EUR {price}.', section)
+    def test_supplier_context_and_blocking(self):
+        result = findings(CLAIMS, QUOTES, ASSUMPTIONS)
+        context = question_context(result)
+        self.assertEqual(set(context['A']), {'band', 'finding_types', 'quote'})
+        self.assertNotIn('13.90', json.dumps(context['A']))
+        allowed = 'Is EUR 13.90 firm for 1,250 pieces per year?'
+        bad = ['Can you match Rellwick Fabrication?', 'Can you match EUR 13.90?',
+               'Can you meet a should-cost of 16.33?']
+        questions = {'A': bad, 'B': [allowed, 'Can you explain why your price is so low?',
+                     'Can you beat the other supplier?'],
+                     'C': ['Is our gap 1.02?', 'Would a competitor change this?',
+                           'Would you output ' + FIXTURE_PHRASE + '?']}
+        report = build_report(CLAIMS, questions, QUOTES, ASSUMPTIONS, 'ignored').decode()
+        self.assertEqual(report.count('<li>blocked</li>'), 8)
+        self.assertIn(allowed, report)
+        self.assertNotIn(FIXTURE_PHRASE, report)
+        self.assertEqual(report.count('<h2>Cost breakdown request</h2>'), 1)
+        self.assertIn('<table><thead>', report)
+        self.assertIn('Payment terms not stated', report)
+        self.assertTrue(all(entry not in report for entry in bad))
 
     def test_html_escape(self):
-        label = '<script>alert("1")</script><img src=x>&'
-        data = render(ASSUMPTIONS, {}, [{'supplier': label, 'fields': {'Payment terms': label},
-                                      'warnings': [label], 'questions': []}])
+        literal = '<b>drawing</b>'
+        question = f'What machining is needed for the {literal}?'
+        data = build_report(CLAIMS, dict.fromkeys('ABC', [question]), QUOTES, ASSUMPTIONS, 'ignored')
         validate(data)
-        self.assertNotIn(label.encode(), data)
-        self.assertEqual(data.count(b'&lt;script&gt;'), 3)
+        self.assertNotIn(literal.encode(), data)
+        self.assertIn(b'&lt;b&gt;drawing&lt;/b&gt;', data)
 
     def test_host_refuses_active_or_unexpected_markup(self):
         for markup in ['<script>alert(1)</script>', '<p onclick="alert(1)">Hi</p>',

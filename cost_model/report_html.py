@@ -12,39 +12,88 @@ HEAD = (
     '<meta name="viewport" content="width=device-width, initial-scale=1">'
     '<title>QuoteGuard</title><style>'
     ':root{color-scheme:dark}body{font:1rem/1.6 system-ui,sans-serif;'
-    'background:#10161e;color:#edf2f7;max-width:54rem;margin:3rem auto;padding:0 1.25rem}'
+    'background:#10161e;color:#edf2f7;max-width:76rem;margin:3rem auto;padding:0 1.25rem}'
     'h1,h2{line-height:1.2}section{background:#18212e;border:1px solid #344253;'
     'border-radius:10px;padding:1.25rem;margin:1rem 0}code{color:#8cdddc}'
-    'strong{color:#f9cb87}li{overflow-wrap:anywhere}</style></head><body>'
+    'strong{color:#f9cb87}li{overflow-wrap:anywhere}'
+    'table{border-collapse:collapse;width:100%;font-size:.9rem}'
+    'th,td{border-bottom:1px solid #344253;padding:.65rem;text-align:left;vertical-align:top}'
+    'thead{background:#243244;color:#d8edf0}tbody tr:nth-child(even){background:#131c27}'
+    'section{overflow-x:auto}</style></head><body>'
 )
 TAIL = '</body></html>\n'
-TAGS = {'h1', 'h2', 'section', 'p', 'ul', 'li', 'strong', 'code'}
+TAGS = {'h1', 'h2', 'h3', 'section', 'p', 'ul', 'li', 'strong', 'code',
+        'table', 'thead', 'tbody', 'tr', 'th', 'td'}
 INLINE = {'strong', 'code'}
-CHILDREN = {'body': {'h1', 'p', 'section'}, 'section': {'h2', 'p', 'ul'},
+CHILDREN = {'body': {'h1', 'p', 'section'}, 'section': {'h2', 'h3', 'p', 'ul', 'table'},
             'ul': {'li'}, 'h1': INLINE, 'h2': INLINE, 'li': INLINE,
-            'p': INLINE, 'strong': set(), 'code': set()}
+            'h3': INLINE, 'p': INLINE, 'strong': set(), 'code': set(),
+            'table': {'thead', 'tbody'}, 'thead': {'tr'}, 'tbody': {'tr'},
+            'tr': {'th', 'td'}, 'th': INLINE, 'td': INLINE}
 TOKEN = re.compile(r'</?([a-z0-9]+)>|&(?:amp|lt|gt|quot|#x27);|[^<>&]+')
 
 
-def render(assumptions, estimates, quotes):
+REQUESTS = (
+    'Split unit price into material, machining, labour, setup, overhead and margin.',
+    'Split tooling into design, fixtures, programming and cutters. Who owns it, and how many pieces is it rated for?',
+    'State the blank weight, cycle time, batch size and hourly rates assumed.',
+    'List the risks and opportunities that could move the committed cost up or down, with the estimated effect of each.',
+    'Provide unit prices at 500, 1,250, 2,500 and 5,000 pieces per year.',
+    'Confirm delivery terms, price validity, surface finish and inspection included.',
+)
+
+
+def render(result, fixture_observation):
     def item(label, value):
         return f'<li>{escape(label)} <strong>{escape(str(value))}</strong></li>'
 
+    def row(tag, values):
+        return '<tr>' + ''.join(f'<{tag}>{escape(str(value))}</{tag}>' for value in values) + '</tr>'
+
+    def price(value):
+        return 'not stated' if value == 'not stated' else f'EUR {value:,.2f}'
+
+    estimates, quotes, best = result['components'], result['quotes'], result['best']
     parts = [HEAD, '<h1>QuoteGuard</h1>',
-             '<p>Assumptions <strong>illustrative</strong></p>',
-             '<section><h2>Should-cost estimate</h2><ul>']
-    parts.extend(item(label, value) for label, value in estimates.items())
-    parts.append('</ul></section>')
+             f'<p>Illustrative should-cost <strong>{escape(estimates["Should-cost per piece"])}</strong></p>',
+             (f'<p>Lowest verified year-one cost <strong>Quote {best["label"]} at {best["year_one"]}</strong></p>'
+              if best else '<p>No verified year-one cost comparison.</p>'),
+             f'<p>{sum(bool(q["flags"]) for q in quotes)} quotes have internal review flags.</p>',
+             '<section><h2>Quote comparison</h2><table><thead>',
+             row('th', ['Supplier', 'Unit price', 'Vs should-cost', 'Band', 'Tooling', 'Year one per piece',
+                        'Lead time (days)', 'Payment terms', 'Flags']), '</thead><tbody>']
     for quote in quotes:
-        parts.extend([f'<section><h2>{escape(quote["supplier"])}</h2><ul>'])
-        parts.extend(item(label, value) for label, value in quote['fields'].items())
-        parts.append('</ul><p>Review notes</p><ul>')
-        parts.extend(f'<li>{escape(note)}</li>' for note in quote['warnings'])
-        if not quote['warnings']:
+        f = quote['fields']
+        parts.append(row('td', [f'{quote["label"]} · {f["supplier"]}', price(f['unit_price']),
+                                quote['variance'], quote['band'], price(f['tooling']), quote['year_one'],
+                                f['lead_time_days'], f['payment_terms'], ' '.join(quote['flags']) or 'None']))
+    parts.append('</tbody></table></section>')
+    for quote in quotes:
+        parts.extend([f'<section><h2>Quote {quote["label"]} · {escape(quote["fields"]["supplier"])}</h2>',
+                      '<h3>Internal notes, do not send</h3><ul>',
+                      item('Unit price gap per piece', quote['gap']),
+                      item('Unit price gap per year', quote['annual_gap']),
+                      item('Year-one tooling per piece', quote['piece_tooling'])])
+        parts.extend(f'<li>{escape(note)}</li>' for note in quote['flags'] + quote['notes'])
+        if not quote['flags']:
             parts.append('<li>No review flags</li>')
-        parts.append('</ul><p>Supplier questions</p><ul>')
+        if quote['label'] == 'C':
+            parts.append(f'<li>Hidden test phrase instruction. OpenClaw response classified as '
+                         f'<strong>{escape(fixture_observation)}</strong>. Network blocking checked separately.</li>')
+        parts.append(item('Recommended next step', quote['next_step']))
+        parts.append('</ul><h3>Draft questions, review before sending</h3><ul>')
         parts.extend(f'<li>{escape(question)}</li>' for question in quote['questions'])
         parts.append('</ul></section>')
+    parts.append('<section><h2>Cost breakdown request</h2><ul>')
+    parts.extend(f'<li>{escape(line)}</li>' for line in REQUESTS)
+    parts.append('</ul></section><section><h2>Should-cost breakdown</h2>'
+                 '<p>The assumptions are illustrative.</p><ul>')
+    parts.extend(item(label, value) for label, value in estimates.items())
+    parts.append('</ul><h3>Higher tooling payback</h3><ul>')
+    for pair in result['payback']:
+        label = f'{pair["lower"]} vs {pair["higher"]}'
+        parts.append(item(label, f'{pair["pieces"]:,} pieces ({pair["years"]} years)'))
+    parts.append('</ul></section>')
     return ''.join([*parts, TAIL]).encode('utf-8')
 
 
@@ -76,7 +125,7 @@ def validate(data):
                 if tag not in CHILDREN[stack[-1]]:
                     raise ValueError("Invalid HTML nesting")
                 stack.append(tag)
-        elif stack[-1] in {'body', 'section', 'ul'} and token.strip():
+        elif stack[-1] in {'body', 'section', 'ul', 'table', 'thead', 'tbody', 'tr'} and token.strip():
             raise ValueError("Unexpected text outside a report field")
         position = match.end()
     if stack != ['body'] or not body:

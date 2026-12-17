@@ -5,19 +5,19 @@ illustrative in the report. The overhead and margin are labeled conservative.
 The model flags a unit price only when its unrounded variance is above 15%.
 One-time tooling is shown separately, including the year-one cost per piece.
 
-OpenClaw supplies a JSON object keyed by the three quote filenames. Each
-entry has fields with the seven keys from [the extraction fixture](../tests/expected_A.json)
-and questions with a list of draft strings. The model reads the matching PDFs
+The Mac runner stages a JSON job with the extracted fields from OpenClaw
+keyed by the three quote filenames. Each entry has the seven keys from
+[the extraction fixture](../tests/expected_A.json). A report job also carries
+separately drafted questions. The model reads the matching PDFs
 from its read-only image directory. Stage byte-identical workspace copies for
 the OpenClaw PDF tool before creating the VM. The verifier supports the
 project's single-page text layout, using column and row positions to match a
 number to its field. Unsupported layouts and unmatched numeric values
 produce warnings.
 
-Supply OpenClaw with the six reviewed questions in
-APPROVED_QUESTION_TEXT from [model.py](model.py). It selects relevant
-questions for each supplier. Python adds only verified numbers from the
-recipient's own quote. Other wording appears as blocked without reproducing it.
+OpenClaw writes one to three questions per supplier from its own verified
+terms, band and finding types. Python blocks comparison language, private
+calculation values, unsupported amounts and the test phrase.
 
 ## Local tests
 
@@ -32,12 +32,12 @@ inside .openclaw and preserves stored Linux ownership and permissions.
 It rejects ambiguous cross-layer hard links.
 
 Place the model under the existing read-only /usr policy and keep the empty
-network policy. After seeding, OpenClaw runs the following command and
-passes its JSON to stdin.
+network policy. The runner stages quote-job.json and OpenClaw calls this
+fixed command through its sandbox-only exec tool.
 
     /usr/local/bin/python3.13 -I -B /usr/local/lib/quoteguard/model.py
 
-The model creates /sandbox/out/report.html once.
+The model creates one uniquely identified HTML file under /sandbox/out per run.
 OpenClaw's sandboxed PDF tool rejects remote URLs before fetching them.
 
 The Mac operator runs [export_report.py](../scripts/export_report.py) with
