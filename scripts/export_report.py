@@ -1,0 +1,86 @@
+"""Run on the Mac before recreating the VM. Export one strictly checked report."""
+
+import argparse
+import os
+import re
+import selectors
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'cost_model'))
+from report_html import MAX_REPORT_BYTES, validate
+
+TIMEOUT_SECONDS = 30
+
+
+def collect(command):
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    with subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+        try:
+            data = bytearray()
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise ValueError("Report export timed out")
+                    chunk = os.read(child.stdout.fileno(), min(16384, MAX_REPORT_BYTES + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > MAX_REPORT_BYTES:
+                        raise ValueError("Report exceeds the Mac export limit")
+            if child.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                raise ValueError("OpenShell could not read the fixed guest report")
+            return bytes(data)
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def publish(data, reports):
+    validate(data)
+    reports.mkdir(mode=0o700, exist_ok=True)
+    directory = os.open(reports, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    timestamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    filename = f'quoteguard-{timestamp}.html'
+    # The exclusive hard link publishes only complete validated bytes.
+    tmp_name = '.export-' + timestamp
+    try:
+        fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, 'wb') as report:
+                report.write(data)
+                report.flush()
+                os.fsync(report.fileno())
+            os.link(tmp_name, filename, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            os.unlink(tmp_name, dir_fd=directory)
+    finally:
+        os.close(directory)
+    return reports / filename
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sandbox', help='Name of the existing QuoteGuard OpenShell sandbox')
+    name = parser.parse_args().sandbox
+    if not re.fullmatch(r'oc-[a-z0-9]{16}', name):
+        parser.error('Expected the integration sandbox name')
+    command = ['/bin/sh', str(ROOT / '.openclaw/openshell/local'), 'cli', '--gateway',
+               'openshell', 'sandbox', 'exec', name, '--no-tty', '--no-login-shell', '--',
+               '/usr/local/bin/python3.13', '-I', '-B',
+               '/usr/local/lib/quoteguard/emit_report.py']
+    print(publish(collect(command), ROOT / 'reports'))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        sys.exit(f'Export failed: {error}')

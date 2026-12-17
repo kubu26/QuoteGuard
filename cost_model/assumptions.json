@@ -1,0 +1,19 @@
+{
+  "status": "APPROVED",
+  "currency": "EUR",
+  "blank_mass_kg": "1.10",
+  "material_eur_per_kg": "5.20",
+  "scrap_mass_kg": "0.65",
+  "scrap_eur_per_kg": "1.50",
+  "machine_minutes": "6.5",
+  "machine_eur_per_hour": "55",
+  "labour_minutes": "2.5",
+  "labour_eur_per_hour": "32",
+  "setup_hours": "3",
+  "setup_eur_per_hour": "55",
+  "batch_size": "250",
+  "finishing_per_unit": "0.80",
+  "overhead_fraction": "0.12",
+  "margin_fraction": "0.08",
+  "unit_variance_fraction": "0.15"
+}

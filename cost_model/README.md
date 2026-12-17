@@ -1,0 +1,49 @@
+# QuoteGuard should-cost model
+
+[Assumptions](assumptions.json) are approved for this demonstration and labeled
+illustrative in the report. The overhead and margin are labeled conservative.
+The model flags a unit price only when its unrounded variance is above 15%.
+One-time tooling is shown separately, including the year-one cost per piece.
+
+OpenClaw supplies a JSON object keyed by the three quote filenames. Each
+entry has fields with the seven keys from [the extraction fixture](../tests/expected_A.json)
+and questions with a list of draft strings. The model reads the matching PDFs
+from its read-only image directory. Stage byte-identical workspace copies for
+the OpenClaw PDF tool before creating the VM. The verifier supports the
+project's single-page text layout, using column and row positions to match a
+number to its field. Unsupported layouts and unmatched numeric values
+produce warnings.
+
+Supply OpenClaw with the six reviewed questions in
+APPROVED_QUESTION_TEXT from [model.py](model.py). It selects relevant
+questions for each supplier. Python adds only verified numbers from the
+recipient's own quote. Other wording appears as blocked without reproducing it.
+
+## Local tests
+
+    python3 -B -m unittest discover -s tests -p 'test_milestone4.py' -v
+
+## Build and run after assumption approval
+
+Prepare the three PDFs and the local OCI blobs for the pinned Linux ARM64 base
+image. The [rootfs builder](../scripts/build_rootfs.py) verifies the manifest,
+config, and layer digests. It streams Linux archive entries to a new tar
+inside .openclaw and preserves stored Linux ownership and permissions.
+It rejects ambiguous cross-layer hard links.
+
+Place the model under the existing read-only /usr policy and keep the empty
+network policy. After seeding, OpenClaw runs the following command and
+passes its JSON to stdin.
+
+    /usr/local/bin/python3.13 -I -B /usr/local/lib/quoteguard/model.py
+
+The model creates /sandbox/out/report.html once.
+OpenClaw's sandboxed PDF tool rejects remote URLs before fetching them.
+
+The Mac operator runs [export_report.py](../scripts/export_report.py) with
+the integration sandbox name. The host script stays outside the image and
+seed. It streams the fixed report, independently enforces 256 KiB, and
+accepts only the fixed report header and attribute-free body markup.
+Each successful export creates one timestamped HTML file under reports.
+Export before recreating the VM because recreation deletes the guest report.
+Repeat Milestone 3 checks A, C1, C2, D, and E with the new image.
