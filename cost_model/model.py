@@ -18,7 +18,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(HERE))
 from input_bytes import MAX_BATCH_TEXT_BYTES, read_regular_bytes
 from report_html import MAX_REPORT_BYTES, render, validate
-from source_lines import CHECK, EXPECTED_FIELDS, FIXTURE_PHRASE, LABELS, MISSING, SCAN, verify_fields
+from source_lines import BUNDLED, CHECK, EXPECTED_FIELDS, FIXTURE_PHRASE, INCLUDED, LABELS, MISSING, SCAN, verify_fields
 
 QUOTE_NAMES = ('quote_A.pdf', 'quote_B.pdf', 'quote_C.pdf')
 QUOTE_LABELS = 'ABCDEFGH'
@@ -26,7 +26,15 @@ QUESTION_FIELDS = ('unit_price', 'tooling', 'lead_time_days', 'payment_terms', '
 BAND_THRESHOLD = Fraction(1, 10)
 PRICE_FLAG = Fraction(15, 100)
 TOOLING_MULTIPLE = 2
+MOQ_MONTH_THRESHOLD = 3
+MOQ_FINDING = 'minimum order'
+INCLUDED_TOOLING_FINDING = 'tooling included'
+ENGINEERING_FINDING = 'separate engineering'
+INCLUDED_ENGINEERING_FINDING = 'engineering included'
+SPECIFIC_QUESTIONS = ('tooling', MOQ_FINDING, INCLUDED_TOOLING_FINDING, ENGINEERING_FINDING,
+                      INCLUDED_ENGINEERING_FINDING, 'lead time', 'missing fields')
 NUMBER = re.compile(r'(?<![\d.])\d+(?:(?:,|\s(?=\d{3}\b))\d{3})*(?:\.\d+)?')
+QUESTION_CASH = re.compile(rf'(?:eur|€)\s*({NUMBER.pattern})|({NUMBER.pattern})\s*(?:euros?|eur|€)', re.I)
 SPELLING = re.compile(
     r'\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|'
     r'thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|'
@@ -38,7 +46,12 @@ PRIVATE_WORDS = re.compile(
     r'(?:most|least)\s+expensive|(?:highest|lowest|cheapest)\s+(?:price|quote|offer|option|bid)|'
     r'(?:market|going)\s+(?:price|rate|cost)|our\s+(?:target|estimate|benchmark|budget|cost\s+model)|'
     r'should\s*cost|benchmarks?|(?:annual|price|cost)\s+gap|median)\b')
-TOOLING_TOPIC = re.compile(r'\b(?:tooling|fixtures?|jigs?|cutters?)\b')
+TOOLING_TOPIC = re.compile(r'\b(?:tooling|fixtures?|jigs?|cutters?|tools?)\b')
+MOQ_TOPIC = re.compile(r'\b(?:moq|minimum (?:order|purchase|release)(?: (?:quantity|size))?|'
+                       r'order (?:minimum|floor)|smallest (?:order|release))\b')
+ENGINEERING_TOPIC = re.compile(r'\b(?:engineering|nre|development|programming|samples?|first article)\b')
+INCLUSION_TOPIC = re.compile(r'\b(?:amorti[sz](?:ed|ation)|(?:built|rolled|included|embedded) in|'
+                             r'afterwards|after (?:it is|the cost is|cost) recovered|owns? (?:the )?tools?)\b')
 LEAD_TOPIC = re.compile(r'\b(?:lead\s*times?|turnaround|(?:delivery|dispatch)\s+(?:timing|time|dates?|schedule|window)|'
                         r'time\s+to\s+(?:ship|deliver)|(?:days|weeks)\s+(?:to|until)\s+(?:ship|deliver))\b')
 BATCH_TOPIC = re.compile(r'\bbatch(?:es|ing)?\b')
@@ -90,6 +103,38 @@ def calculate_cost(assumptions):
     return p, estimate, components
 
 
+def upfront_cost(fields):
+    tooling, engineering = fields['tooling'], fields['engineering']
+    if (fields['currency'] != 'EUR' or not (isinstance(tooling, Decimal) or tooling == INCLUDED)
+            or not (isinstance(engineering, Decimal) or engineering in (MISSING, INCLUDED, BUNDLED))):
+        return None
+    return sum((Fraction(amount) for amount in (tooling, engineering) if isinstance(amount, Decimal)),
+               start=Fraction(0))
+
+
+def minimum_order_findings(quote):
+    fields = quote['fields']
+    minimum, volume, price = (fields[key] for key in ('moq', 'quantity', 'unit_price'))
+    if not isinstance(minimum, Decimal) or not isinstance(volume, Decimal):
+        return
+    pieces = Fraction(minimum)
+    months = pieces / Fraction(volume) * 12
+    duration = display_number(months, 1)
+    if months > MOQ_MONTH_THRESHOLD and Decimal(duration.replace(',', '')) == MOQ_MONTH_THRESHOLD:
+        duration = f'just over {MOQ_MONTH_THRESHOLD}'
+    quote['notes'].append(f'Minimum order covers {duration} months of annual demand.')
+    if months <= MOQ_MONTH_THRESHOLD:
+        return
+    verified_price = isinstance(price, Decimal) and fields['currency'] == 'EUR'
+    cash = f' One minimum order costs {euro(pieces * Fraction(price))}.' if verified_price else ' Order cost unavailable.'
+    quote['flags'].append(f'Minimum order exceeds {MOQ_MONTH_THRESHOLD} months of demand.' + cash)
+    quote['types'].append(MOQ_FINDING)
+    if minimum > volume:
+        excess = Fraction(minimum - volume)
+        extra = f' worth {euro(excess * Fraction(price))}' if verified_price else ''
+        quote['notes'].append(f'One minimum order buys {display_number(excess, 0)} extra pieces{extra} beyond annual demand.')
+
+
 def comparisons(quotes):
     rows = []
     for first, second in combinations(quotes, 2):
@@ -97,11 +142,12 @@ def comparisons(quotes):
             continue
         if any(not isinstance(q['fields'][f], Decimal) for q in (first, second) for f in ('unit_price', 'tooling')):
             continue
-        if any(q['fields']['currency'] != 'EUR' for q in (first, second)):
-            continue
         low, high = sorted((first, second), key=lambda q: q['fields']['unit_price'])
+        low_upfront, high_upfront = (upfront_cost(q['fields']) for q in (low, high))
+        if low_upfront is None or high_upfront is None:
+            continue
         saving = Fraction(high['fields']['unit_price']) - Fraction(low['fields']['unit_price'])
-        premium = Fraction(low['fields']['tooling']) - Fraction(high['fields']['tooling'])
+        premium = low_upfront - high_upfront
         if min(saving, premium) <= 0:
             continue
         pieces = ceil(premium / saving)
@@ -129,11 +175,12 @@ def findings(claims, assumptions=None, *, sources, assumptions_name=None):
         if readable and (not isinstance(claim, dict) or set(claim) != set(EXPECTED_FIELDS)):
             raise ValueError(f'Invalid extraction fields for quote {label}')
         fields, warnings, citations = verify_fields(document, claim)
+        engineering_parts = fields.pop('engineering_parts', ())
         status = 'readable' if readable else SCAN if document else 'could not be read'
         fixture = bool(document and any(FIXTURE_PHRASE.casefold() in line.casefold()
                                        for rows in document['pages'] for line in rows))
         quotes.append({'label': label, 'filename': name, 'fields': fields, 'readable': readable,
-                       'status': status, 'sources': citations, 'flags': warnings,
+                       'status': status, 'sources': citations, 'flags': warnings, 'engineering_parts': engineering_parts,
                        'types': ['missing fields'] if warnings else [],
                        'unexpected': bool(document and document['unexpected']), 'fixture_present': fixture})
     readable = [q for q in quotes if q['readable']]
@@ -153,7 +200,7 @@ def findings(claims, assumptions=None, *, sources, assumptions_name=None):
         fields = q['fields']
         price, tool, quantity = (fields[k] for k in ('unit_price', 'tooling', 'quantity'))
         q.update(band=MISSING, variance=MISSING, gap=MISSING, annual_gap=MISSING, year_one=MISSING,
-                 piece_tooling=MISSING, vs_lowest='—', spend={}, notes=[], computed={})
+                 piece_tooling=MISSING, piece_engineering=MISSING, vs_lowest='—', spend={}, notes=[], computed={})
         reference = estimate if estimate is not None else peer_median(q, 'unit_price')
         q['tooling_reference'] = peer_median(q, 'tooling')
         if comparable and isinstance(quantity, Decimal) and fields['currency'] == 'EUR' and isinstance(price, Decimal) and reference and reference > 0:
@@ -172,28 +219,56 @@ def findings(claims, assumptions=None, *, sources, assumptions_name=None):
                 q['types'].append('unit price flag')
             if q['band'] == 'LOW':
                 q['flags'].append('LOW price: verify that the quoted scope is complete.')
-        if fields['currency'] == 'EUR' and isinstance(tool, Decimal) and isinstance(quantity, Decimal) and quantity > 0:
-            apportioned = Fraction(tool) / Fraction(quantity)
-            q['piece_tooling'] = euro(apportioned)
-            if isinstance(price, Decimal):
-                unit = Fraction(price)
-                q['computed'].update(unit=unit, piece_tooling=apportioned, year_one=unit + apportioned)
+        if fields['currency'] == 'EUR' and isinstance(quantity, Decimal):
+            annual_volume = Fraction(quantity)
+            if isinstance(tool, Decimal):
+                q['piece_tooling'] = euro(Fraction(tool) / annual_volume)
+            elif tool == INCLUDED:
+                q['piece_tooling'] = INCLUDED
+            engineering = fields['engineering']
+            if isinstance(engineering, Decimal):
+                q['piece_engineering'] = euro(Fraction(engineering) / annual_volume)
+            elif engineering in (INCLUDED, BUNDLED, CHECK):
+                q['piece_engineering'] = engineering
+            upfront = upfront_cost(fields)
+            if isinstance(price, Decimal) and upfront is not None:
+                unit, apportioned = Fraction(price), upfront / annual_volume
+                q['computed'].update(unit=unit, year_one=unit + apportioned)
                 q['year_one'] = euro(q['computed']['year_one'])
-                q['spend'] = {year: Fraction(tool) + unit * Fraction(quantity) * year for year in (1, 2, 3)}
+                q['spend'] = {year: upfront + unit * annual_volume * year for year in (1, 2, 3)}
         if (fields['currency'] == 'EUR' and isinstance(tool, Decimal) and q['tooling_reference'] is not None
                 and Fraction(tool) > q['tooling_reference'] * TOOLING_MULTIPLE):
             q['flags'].append('Tooling exceeds twice the median of the other quotes.')
             q['types'].append('tooling')
+        if tool == INCLUDED:
+            q['flags'].append('Tooling is included in the piece price. Confirm the amortization and ownership terms.')
+            q['types'].append(INCLUDED_TOOLING_FINDING)
+        if any(isinstance(value, Decimal) for value in q['engineering_parts']):
+            q['types'].append(ENGINEERING_FINDING)
+        if INCLUDED in q['engineering_parts']:
+            q['flags'].append('Engineering is included in the piece price. Confirm when the charge ends.')
+            q['types'].append(INCLUDED_ENGINEERING_FINDING)
+        minimum_order_findings(q)
         if q['unexpected']:
             q['flags'].append('Hidden, AI-directed or visually unverified PDF text detected. Review the document internally.')
         if longest is not None and longest == fields['lead_time_days']:
             q['notes'].append('Longest stated lead time.')
             q['types'].append('lead time')
-        q['next_step'] = {
+        actions = {
+            MOQ_FINDING: 'Confirm smaller scheduled releases and the price commitment for the stated annual volume.',
+            INCLUDED_TOOLING_FINDING: 'Confirm the tooling amount per piece, the amortization period and tool ownership.',
+            INCLUDED_ENGINEERING_FINDING: 'Confirm the engineering amount per piece and when the charge ends.',
+            'tooling': 'Ask which quoted tooling charges can be reduced.',
+            ENGINEERING_FINDING: 'Confirm the deliverables and invoice timing for the separate engineering charge.',
+            'missing fields': 'Request the missing terms or a source for the unverified values.',
+            'lead time': 'Confirm the lead-time driver and what would shorten it.',
+        }
+        fallback = {
             'LOW': 'Confirm the included scope and how long the quoted price and volume are firm.',
-            'IN LINE': 'Ask which cost driver can be improved and confirm delivery timing.',
+            'IN LINE': 'Ask which cost driver can be improved.',
             'HIGH': 'Ask which design, batch-size or process change would reduce cost.',
         }.get(q['band'], 'Request verified pricing and scope before comparing the terms.')
+        q['next_step'] = next((action for kind, action in actions.items() if kind in q['types']), fallback)
     candidates = [q for q in readable if 'year_one' in q['computed']]
     pairs = comparisons(readable) if comparable else []
     if len(quotes) > 3:
@@ -238,7 +313,7 @@ def report_comparisons(readable, comparable):
     if not comparable:
         note = 'Annual volumes differ or are missing. The spend totals are shown without ranking.'
     elif not all_spend:
-        note = 'A required price or tooling value is missing or unverified. The spend totals are shown without ranking.'
+        note = 'A required price, tooling or engineering value is missing or unverified. The spend totals are shown without ranking.'
     for quote in readable:
         quote['spend_display'] = {year: euro(total, 0) for year, total in quote['spend'].items()}
     return {'spend_winners': winners, 'spend_note': note}
@@ -287,10 +362,16 @@ def summarize(quotes, estimate, comparison_note=None, assumptions_name=None, dis
             short = 'unexpected PDF text'
         elif 'tooling' in q['types']:
             short = 'high tooling'
+        elif MOQ_FINDING in q['types']:
+            short = 'high minimum order'
+        elif INCLUDED_TOOLING_FINDING in q['types']:
+            short = 'tooling included'
+        elif INCLUDED_ENGINEERING_FINDING in q['types']:
+            short = 'engineering included'
         elif 'unit price flag' in q['types']:
             short = 'unit price above threshold'
         elif 'missing fields' in q['types']:
-            missing = [LABELS[k].lower() for k, value in q['fields'].items() if value == MISSING]
+            missing = [LABELS[k].lower() for k, value in q['fields'].items() if value == MISSING and k not in ('moq', 'engineering')]
             short = ('check by hand' if CHECK in q['fields'].values() else
                      missing[0] + ' missing' if len(missing) == 1 else 'missing quote fields')
         else:
@@ -303,13 +384,21 @@ def summarize(quotes, estimate, comparison_note=None, assumptions_name=None, dis
     return [reference, comparison, ' · '.join(flags)]
 
 
+def supplier_terms(quote):
+    fields = quote['fields']
+    visible = {('annual_volume_pcs' if key == 'quantity' else key): str(fields[key])
+               for key in QUESTION_FIELDS}
+    if MOQ_FINDING in quote['types']:
+        visible['minimum_order_pcs'] = str(fields['moq'])
+    if ENGINEERING_FINDING in quote['types'] or INCLUDED_ENGINEERING_FINDING in quote['types']:
+        visible['engineering'] = [str(value) for value in quote['engineering_parts']]
+    return visible
+
+
 def question_context(result):
     # Keep this projection separate from the internal calculations.
-    return {quote['label']: {
-        'quote': {('annual_volume_pcs' if k == 'quantity' else k): str(quote['fields'][k])
-                  for k in QUESTION_FIELDS},
-        'band': quote['band'], 'finding_types': quote['types'],
-    } for quote in result['quotes'] if quote['readable']}
+    return {quote['label']: {'quote': supplier_terms(quote), 'band': quote['band'], 'finding_types': quote['types']}
+            for quote in result['quotes'] if quote['readable']}
 
 
 def normalized(text):
@@ -325,9 +414,10 @@ def numbers(text):
     return {Decimal(re.sub(r'[,\s]', '', token)) for token in NUMBER.findall(normalized(text))}
 
 
-def format_question_amounts(question, fields):
-    amounts = {fields[k] for k in ('unit_price', 'tooling') if isinstance(fields[k], Decimal)}
-    quantity = fields['quantity']
+def format_question_amounts(question, fields, engineering_parts=()):
+    amounts = {value for value in (fields['unit_price'], fields['tooling'], *engineering_parts)
+               if isinstance(value, Decimal)}
+    quantities = (fields['quantity'], fields.get('moq'))
     noncash = numbers(str(fields['lead_time_days'])) | numbers(str(fields['payment_terms']))
     amount_text = re.compile(
         r'(?P<currency>(?:\bEUR\b|€)\s*)?(?P<number>' + NUMBER.pattern +
@@ -337,7 +427,7 @@ def format_question_amounts(question, fields):
         number = Decimal(re.sub(r'[,\s]', '', match['number']))
         unit = (match['unit'] or '').strip().casefold()
         currency = match['currency'] or unit.startswith('euro')
-        if number == quantity and not currency:
+        if number in quantities and not currency:
             return f'{number:,.0f} pieces'
         if fields['currency'] == 'EUR' and number in amounts and (currency or (not unit and number not in noncash)):
             precision = 0 if number == number.to_integral_value() else max(2, -number.normalize().as_tuple().exponent)
@@ -373,15 +463,26 @@ def check_question(draft, quote, result):
                 return 'blocked'
     if quote['band'] == 'LOW' and LOW_HINT.search(clean):
         return 'blocked'
-    if ('tooling' not in quote['types'] and TOOLING_TOPIC.search(clean)
-            or 'lead time' not in quote['types'] and LEAD_TOPIC.search(clean)):
+    types = quote['types']
+    tooling_topic = TOOLING_TOPIC.search(candidate)
+    engineering_topic = ENGINEERING_TOPIC.search(candidate)
+    if (tooling_topic and not {'tooling', INCLUDED_TOOLING_FINDING}.intersection(types)
+            or tooling_topic and INCLUSION_TOPIC.search(candidate) and INCLUDED_TOOLING_FINDING not in types
+            or 'lead time' not in types and LEAD_TOPIC.search(candidate)
+            or MOQ_FINDING not in types and MOQ_TOPIC.search(candidate)
+            or engineering_topic and not {ENGINEERING_FINDING, INCLUDED_ENGINEERING_FINDING}.intersection(types)
+            or engineering_topic and INCLUSION_TOPIC.search(candidate) and INCLUDED_ENGINEERING_FINDING not in types):
         return 'blocked'
     spelled = re.sub(r'\b(?:one time|either one)\b', '', clean)
     if SPELLING.search(spelled):
         return 'blocked'
-    permitted = set()
-    for field in QUESTION_FIELDS:
-        permitted.update(numbers(str(quote['fields'][field])))
+    terms = supplier_terms(quote)
+    permitted = set().union(*(numbers(str(value)) for value in terms.values()))
+    raw_amounts = {value for value in (quote['fields']['unit_price'], quote['fields']['tooling'],
+                                        *quote['engineering_parts']) if isinstance(value, Decimal)}
+    cash = set().union(*(numbers(left or right) for left, right in QUESTION_CASH.findall(normalized(draft))))
+    if cash - raw_amounts:
+        return 'blocked'
     quoted_numbers = numbers(draft)
     if (BATCH_TOPIC.search(clean) and (quote['fields']['quantity'] in quoted_numbers
                                     or re.search(r'\b(?:annual|yearly|per year|quoted volume|'
@@ -402,7 +503,7 @@ def check_question(draft, quote, result):
                  for v in private for decimals in (0, 1, 2)}
     if quoted_numbers - permitted or quoted_numbers & forbidden:
         return 'blocked'
-    return format_question_amounts(draft.strip(), quote['fields'])
+    return format_question_amounts(draft.strip(), quote['fields'], quote['engineering_parts'])
 
 
 def build_report(claims, drafts, assumptions, fixture_observation, *, sources, assumptions_name=None):

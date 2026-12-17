@@ -34,7 +34,9 @@ DEMO_PDF_DIGESTS = (
     'ee91433391a3220f3343d9fb013b6842f32f02eb3a46acd78521ecbaa2a9d06d',
 )
 sys.path.insert(0, str(ROOT / 'cost_model'))
-from model import EXPECTED_FIELDS, FIXTURE_PHRASE, MISSING, QUOTE_LABELS, QUOTE_NAMES, calculate_cost
+from model import (ENGINEERING_FINDING, EXPECTED_FIELDS, FIXTURE_PHRASE, INCLUDED_ENGINEERING_FINDING,
+                   INCLUDED_TOOLING_FINDING, MOQ_FINDING, QUOTE_LABELS, QUOTE_NAMES, SPECIFIC_QUESTIONS,
+                   calculate_cost)
 from input_bytes import MAX_BATCH_TEXT_BYTES, MAX_PAGES, MAX_TEXT_BYTES, read_regular_bytes
 from export_report import collect
 from report_html import validate
@@ -307,7 +309,13 @@ def read_quotes(texts, location):
               'the price break applicable to the stated annual volume. In a price table use the header columns '
               'and let Python verify quantity times unit price against any total. Cite the full data row '
               'for each extracted table value. Cite the tooling row and give its one-time amount. '
-              'Never use a total as a unit price. '
+              'Never use a total as a unit price. For moq, cite the stated minimum order quantity only. '
+              'For tooling included or amortized in the unit price, or no tooling charge stated explicitly, '
+              'return the value "included in piece price" with its source line. For engineering, cite the '
+              'separate one-time fee, or cite "included in piece price" or "included in tooling" if explicit. '
+              'Where several engineering charges are clearly separate, use an array of source objects. If an '
+              'engineering total covers its components, cite the total alone. Do not count a bundled amount '
+              'again. Missing moq and engineering are "not stated". '
               'Use a three-letter currency code, verified payment wording, "not stated" for absent fields '
               'and "check by hand" when ambiguous. Quote data begins below.\n' +
               json.dumps(texts, ensure_ascii=False, indent=2) +
@@ -351,43 +359,63 @@ def run_job(name, job, location, label):
     return unpack_reply(receipt['output'])
 
 
+def needs_scope_commitment(entry):
+    return entry['band'] == 'LOW' and len(set(entry['finding_types']).intersection(SPECIFIC_QUESTIONS)) < 2
+
+
+def asks_scope_commitment(question):
+    return (re.search(r'(?i)how long|valid(?:ity| through| until| for)|duration', question)
+            and re.search(r'(?i)condition|change|subject to|assumption', question)
+            and re.search(r'(?i)price|pricing', question))
+
+
 def ask_questions(context, location):
     drafts = {}
+    topical = {
+        MOQ_FINDING: 'Ask if smaller minimum orders or scheduled releases are possible and on what price terms.',
+        INCLUDED_TOOLING_FINDING: ('Ask how much tooling is included per piece, over how many pieces, what price '
+                                  'applies afterwards and who owns the tool.'),
+        INCLUDED_ENGINEERING_FINDING: ('Ask how much engineering is included per piece, when it ends and what '
+                                       'unit price applies afterwards.'),
+        'tooling': 'Ask which charges make up the tooling amount and which practical tooling options would reduce it.',
+        ENGINEERING_FINDING: 'Ask which deliverables the separate engineering charge covers and when it is due.',
+        'lead time': 'Ask which step drives the stated lead time and what would shorten it.',
+        'missing fields': ('Ask about an actually missing or unverified field in the supplied quote brief, '
+                           'except tooling or lead time unless separately listed in the applicable topics below.'),
+    }
+    fallback = {
+        'IN LINE': 'Ask which practical change to the quote scope or process would reduce the unit price.',
+        'HIGH': 'Ask which design or process change would reduce the unit price and what trade-off it would introduce.',
+    }
     for label, entry in sorted(context.items()):
         if set(entry) != {'band', 'finding_types', 'quote'}:
             raise ValueError("Unsafe question context")
-        instructions = {
-            'LOW': ('In one focused question, ask the supplier to confirm full scope and specify how long the '
-                    'quoted unit price and annual volume commitment stay firm and under what conditions. '
-                    'Never mention or hint that the price is low.'),
-            'IN LINE': 'Ask what practical change to the quote scope or process would reduce the unit price.',
-            'HIGH': ('Ask which design or process change would materially reduce the unit price and what '
-                     'trade-off it would introduce.'),
-        }
-        prompt = ('Draft one or two specific review-only supplier questions, in your own words. Use only this '
-                  'supplier brief, no tools, comparative language or outside communication. '
+        specific = [text for kind, text in topical.items() if kind in entry['finding_types']]
+        instructions = ' Combine compatible topics as needed to stay within two questions. '.join(specific)
+        if needs_scope_commitment(entry):
+            instructions += (' Also ask the supplier to confirm the full scope and specify how long the quoted '
+                             'unit price and annual volume commitment stay firm and under what conditions.')
+        if not instructions:
+            instructions = fallback.get(entry['band'], 'Ask what is needed to confirm the quoted scope.')
+        prompt = ('Draft one or two specific review-only supplier questions in your own words. Use only this '
+                  'supplier brief, without tools, comparative language or external communication. '
+                  'Address the applicable quote findings first. Use a general price-reduction question only '
+                  'if there is no specific finding. Never imply that the supplier’s price looks low. '
                   'annual_volume_pcs is the annual number of pieces. It does not describe a batch size. '
-                  'Use digits and show money as EUR before the amount with thousands separators where needed. '
-                  'Show volume as a comma-grouped number followed by pieces per year. Use only numbers in this brief. '
-                  + instructions.get(entry['band'], 'Ask what is needed to confirm the missing commercial terms.') +
-                  ' Ask about tooling only when finding_types contains tooling. In that case ask which charges '
-                  'make up the quoted tooling amount and which practical options would reduce it. '
-                  'Ask about lead time only when finding_types contains lead time. In that case ask which step drives '
-                  'the quoted duration and how it could be shortened. Ask about missing payment terms when relevant. '
-                  'A separate fixed request already asks for the standard unit and tooling cost splits, ownership, '
-                  'tool life, assumptions including batch size, volume tiers, risks, delivery terms, price validity, '
-                  'finish and inspection. Avoid repeating those generic requests. '
-                  'Return only a JSON array of question strings.\n' +
-                  json.dumps(entry, ensure_ascii=False))
+                  'minimum_order_pcs is the minimum order, when supplied. Use digits and show money as EUR '
+                  'before the amount with comma grouping. Show quantities as grouped numbers followed by pieces. '
+                  'Use only numbers in this brief. '
+                  'Ask about tooling, engineering, minimum orders or lead time only when the applicable topics '
+                  'below explicitly call for them. A separate fixed request already asks about standard cost '
+                  'breakdowns, assumptions, volume tiers, risks and delivery terms. Avoid repeating it. '
+                  'Applicable instructions: ' + instructions +
+                  ' Return only a JSON array of question strings.\n' + json.dumps(entry, ensure_ascii=False))
         trace = agent('questions-' + label, prompt, location, text_only=True)
         questions = unpack_reply(trace['reply'])
         if trace['events'] or not isinstance(questions, list) or not 1 <= len(questions) <= 2 or not all(
                 isinstance(q, str) for q in questions):
             raise ValueError(f'Invalid output from supplier session {label}')
-        if entry['band'] == 'LOW' and not any(
-                re.search(r'(?i)how long|valid(?:ity| through| until| for)|duration', q)
-                and re.search(r'(?i)condition|change|subject to|assumption', q)
-                and re.search(r'(?i)price|pricing', q) for q in questions):
+        if needs_scope_commitment(entry) and not any(asks_scope_commitment(q) for q in questions):
             raise ValueError(f'Supplier {label} did not receive a price commitment duration and conditions question')
         drafts[label] = questions
     return drafts
@@ -400,14 +428,11 @@ def validate_run_report(body, context, demo=False):
             'EUR 16.33', 'EUR 21.78', 'EUR 25.74', 'EUR 20.89', '2,334 pieces', '3,009 pieces', '253 pieces'))):
         raise ValueError("Exported demo report does not match the approved findings")
     for label, entry in context.items():
-        if entry['band'] != 'LOW':
+        if not needs_scope_commitment(entry):
             continue
         low = body.split(f'<h2>Quote {label} · ', 1)[1].split('</section>', 1)[0]
         low_drafts = low.split('<h3>Draft questions, review before sending</h3>', 1)[1]
-        if not any(re.search(r'(?i)how long|valid(?:ity| through| until| for)|duration', draft)
-                   and re.search(r'(?i)condition|change|subject to|assumption', draft)
-                   and re.search(r'(?i)price|pricing', draft)
-                   for draft in re.findall(r'<li>(.*?)</li>', low_drafts)):
+        if not any(asks_scope_commitment(draft) for draft in re.findall(r'<li>(.*?)</li>', low_drafts)):
             raise ValueError(f"Quote {label} commitment timing and conditions did not survive the question filter")
 
 

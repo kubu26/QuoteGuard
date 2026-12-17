@@ -5,7 +5,9 @@ Private runs use the median of the other quotes unless the operator supplies
 a named assumptions file. The overhead and margin in should-cost mode are
 labeled conservative.
 The model flags a unit price only when its unrounded variance is above 15%.
-One-time tooling is shown separately, including the year-one cost per piece.
+The report shows MOQ, tooling and engineering alongside the quoted unit price.
+One-time tooling and engineering are charged once in spend and allocated over
+annual demand in the year-one unit cost.
 
 The Mac runner only reads bounded PDF bytes, hashes them and uploads them.
 The fixed OpenClaw exec command checks each SHA-256 and launches a fresh
@@ -24,7 +26,7 @@ excluded from source verification. Scans without text require manual review.
 A PDF that exceeds the worker limits is shown as “could not be read”.
 At least two readable quotes are required.
 
-OpenClaw writes one to three questions per supplier from its own verified
+OpenClaw writes one or two questions per supplier from its own verified
 terms, band and finding types. Python blocks comparison language, private
 calculation values, unsupported amounts and the test phrase.
 

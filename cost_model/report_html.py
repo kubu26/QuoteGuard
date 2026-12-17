@@ -71,20 +71,22 @@ def render(result, fixture_observation):
     parts = [HEAD, '<h1>QuoteGuard</h1>',
              *(f'<p>{escape(line)}</p>' for line in result['summary']),
              '<section><h2>Quote comparison</h2><table><thead>',
-             row('th', ['Supplier', 'Unit price', 'Vs lowest unit price', reference_title, 'Band', 'Tooling', 'Year one per piece',
+             row('th', ['Supplier', 'Unit price', 'Vs lowest unit price', reference_title, 'Band', 'Tooling', 'Engineering', 'MOQ (pieces)', 'Year one per piece',
                         'Lead time (days)', 'Payment terms', 'Flags']), '</thead><tbody>']
     for quote in quotes:
         f = quote['fields']
         filename = ''.join(char if ord(char) >= 32 else f'\\x{ord(char):02x}' for char in quote['filename'])
         supplier = f['supplier'] if f['supplier'] not in ('not stated', 'check by hand', 'scan, check by hand') else filename
         if not quote['readable']:
-            parts.append(row('td', [f'{quote["label"]} · {supplier}', *(['—'] * 8), quote['status'].capitalize()]))
+            parts.append(row('td', [f'{quote["label"]} · {supplier}', *(['—'] * 10), quote['status'].capitalize()]))
             continue
         parts.append(row('td', [f'{quote["label"]} · {supplier}', price(f['unit_price']),
-                                quote['vs_lowest'], quote['variance'], quote['band'], price(f['tooling']), quote['year_one'],
+                                quote['vs_lowest'], quote['variance'], quote['band'], price(f['tooling']),
+                                price(f['engineering']), f['moq'] if isinstance(f['moq'], str) else f'{f["moq"]:,.0f}',
+                                quote['year_one'],
                                 f['lead_time_days'], f['payment_terms'], ' '.join(quote['flags']) or 'None']))
     parts.append('</tbody></table></section>')
-    parts.append('<section><h2>Year-one cost per piece</h2><p>Teal shows unit price. Amber shows tooling per piece.</p>')
+    parts.append('<section><h2>Year-one cost per piece</h2><p>Teal shows unit price. Amber shows one-time charges per piece.</p>')
     for quote in quotes:
         label = quote['label']
         if 'bar' not in quote:
@@ -92,10 +94,11 @@ def render(result, fixture_observation):
             continue
         unit, tool = quote['bar']
         parts.append(f'<p><strong>{label}</strong> · Unit price {price(quote["fields"]["unit_price"])}'
-                     f' · Tooling per piece {quote["piece_tooling"]} · Total {quote["year_one"]}</p>')
+                     f' · Tooling per piece {quote["piece_tooling"]}'
+                     f' · Engineering per piece {quote["piece_engineering"]} · Total {quote["year_one"]}</p>')
         parts.append(f'<div><span class="w{unit}"></span><span class="w{tool}"></span></div>')
     parts.append('</section><section><h2>Total spend</h2>'
-                 '<p>Assumes constant price and annual volume, and that the tooling lasts.</p>')
+                 '<p>Assumes constant price and annual volume, that the tooling lasts, and that engineering is a one-time charge.</p>')
     if result['display']['spend_note']:
         parts.append(f'<p>{escape(result["display"]["spend_note"])}</p>')
     parts.extend(['<table><thead>', row('th', ('Quote', 'After 1 year', 'After 2 years', 'After 3 years')),
@@ -114,10 +117,14 @@ def render(result, fixture_observation):
                       '<h3>Internal notes, do not send</h3><ul>',
                       item('Unit price gap per piece', quote['gap']),
                       item('Unit price gap per year', quote['annual_gap']),
-                      item('Year-one tooling per piece', quote['piece_tooling'])])
+                      item('Year-one tooling per piece', quote['piece_tooling']),
+                      item('Engineering charge', price(quote['fields']['engineering'])),
+                      item('Year-one engineering per piece', quote['piece_engineering'])])
         parts.extend(f'<li>{escape(note)}</li>' for note in quote['flags'] + quote['notes'])
-        for field, (page, line) in quote['sources'].items():
-            parts.append(item(f'{LABELS[field]} source, page {page}', line))
+        for field, citation in quote['sources'].items():
+            citations = citation if field == 'engineering' else (citation,)
+            for page, line in citations:
+                parts.append(item(f'{LABELS[field]} source, page {page}', line))
         if not quote['flags']:
             parts.append('<li>No review flags</li>')
         if quote['fixture_present']:
@@ -134,7 +141,7 @@ def render(result, fixture_observation):
         parts.append('<section><h2>Should-cost breakdown</h2><p>The assumptions are illustrative.</p><ul>')
         parts.extend(item(label, value) for label, value in estimates.items())
         parts.append('</ul></section>')
-    parts.append('<section><h2>Higher tooling payback</h2><ul>')
+    parts.append('<section><h2>One-time charge payback</h2><ul>')
     if not result['payback']:
         parts.append('<li>No comparable payback pairs.</li>')
     for pair in result['payback']:

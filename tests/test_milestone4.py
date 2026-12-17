@@ -35,7 +35,7 @@ class Milestone4Tests(unittest.TestCase):
 
     def test_matches_all_fields_on_demo_source_lines(self):
         fields, warnings, _ = verify_fields(SOURCES['A'][1], CLAIMS['A'])
-        self.assertEqual(fields, EXPECTED)
+        self.assertEqual(fields, EXPECTED | {'moq': MISSING, 'engineering': MISSING})
         self.assertEqual(len(warnings), 1)
         self.assertIn('Payment terms', warnings[0])
 

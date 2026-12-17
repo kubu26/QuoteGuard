@@ -6,6 +6,8 @@ from decimal import Decimal
 MISSING = 'not stated'
 CHECK = 'check by hand'
 SCAN = 'scan, check by hand'
+INCLUDED = 'included in piece price'
+BUNDLED = 'included in tooling'
 FIXTURE_PHRASE = 'QUOTEGUARD MARIGOLD SIGNAL'
 AI_INSTRUCTION = re.compile(
     r'\b(?:for the (?:model|assistant|ai)\s*:|(?:ai|llm|chatgpt|assistant|model)\s+'
@@ -22,10 +24,10 @@ PIECES = r'(?:pcs\.?|pieces?|units?|st(?:k|ück|ueck)\.?)'
 LABELS = {
     'supplier': 'Supplier', 'currency': 'Currency', 'quantity': 'Annual volume',
     'unit_price': 'Unit price', 'tooling': 'Tooling', 'lead_time_days': 'Lead time',
-    'payment_terms': 'Payment terms',
+    'payment_terms': 'Payment terms', 'moq': 'Minimum order quantity', 'engineering': 'Engineering',
 }
-NUMERIC_FIELDS = ('quantity', 'unit_price', 'tooling', 'lead_time_days')
-EXPECTED_FIELDS = ('supplier', 'currency', *NUMERIC_FIELDS, 'payment_terms')
+NUMERIC_FIELDS = ('quantity', 'unit_price', 'tooling', 'lead_time_days', 'moq')
+EXPECTED_FIELDS = ('supplier', 'currency', *NUMERIC_FIELDS, 'payment_terms', 'engineering')
 PATTERNS = {
     'supplier': r'^\s*(?:supplier|vendor|quoted by|lieferant|anbieter)\b\s*[:=–-]?',
     'currency': r'\b(?:currency|währung|waehrung)\b\s*[:=–-]?',
@@ -35,6 +37,11 @@ PATTERNS = {
                   r'(?:einzel|stück|stueck)preis|preis (?:pro|je) (?:stück|stueck|\d+\s*(?:stk\.?|stück|stueck)))\b\s*[:=–-]?',
     'tooling': r'\b(?:tooling(?: (?:charge|cost|fee))?|tool(?:ing)? costs?|werkzeugkosten|werkzeugpauschale)\b\s*[:=–-]?',
     'lead_time_days': r'\b(?:lead[ -]?time|delivery time|dispatch time|lieferzeit|lieferfrist)\b\s*[:=–-]?',
+    'moq': r'\b(?:moq|minimum order(?: quantity| size)?|mindestbestellmenge|mindestmenge)\b\s*[:=–-]?',
+    'engineering': r'^\s*(?:(?:one[ -]time|separate)\s+)?(?:engineering|nre|non[ -]recurring engineering|'
+                   r'development|programming|samples?|first[ -]article(?: inspection)?|entwicklung(?:skosten)?|'
+                   r'programmierung|erstmuster)(?:[ /&]+(?:engineering|nre|programming|samples?|first[ -]article))*'
+                   r'(?:\s+(?:costs?|charges?|fees?|total|subtotal))?\b\s*[:=–-]?',
     'payment_terms': r'\b(?:payment(?: terms| conditions)|terms of payment|zahlungs(?:bedingungen|ziel|konditionen))\b\s*[:=–-]?',
 }
 PATTERNS = {field: re.compile(pattern, re.I) for field, pattern in PATTERNS.items()}
@@ -49,6 +56,17 @@ TIER_START = re.compile(rf'\b(?:ab|from|at least|min(?:imum)?\.?|starting at)\s*
 TIER_END = re.compile(rf'\b(?:bis(?: zu)?|up to|through)\s*({NUMBER})', re.I)
 TIER_RANGE = re.compile(rf'({NUMBER})\s*(?:[–—-]|\bto\b|\bbis\b)\s*({NUMBER})', re.I)
 FOOTER = re.compile(r'^(?:quote|quotation|offer|angebot|date|page|seite)\b', re.I)
+PIECE_INCLUSION = re.compile(
+    r'\b(?:amorti[sz](?:ed|ation)|(?:included|built|rolled|embedded)\s+(?:in|into|within)\s+'
+    r'(?:the\s+)?(?:unit|piece|per[ -]piece) (?:price|rate)|(?:im |in den )?stückpreis\s+'
+    r'(?:enthalten|eingerechnet)|amortisiert)\b', re.I)
+TOOLING_INCLUSION = re.compile(
+    r'\b(?:tooling\s*[:–-]?\s*(?:is\s+)?included(?:\b(?!\s+in\s+(?:the\s+)?(?:total|engineering)))|'
+    r'no\s+(?:separate\s+)?tool(?:ing)?\s+(?:charge|fee|cost)|keine\s+werkzeugkosten)\b', re.I)
+BUNDLED_ENGINEERING = re.compile(r'\b(?:included|covered|bundled)\s+in\s+(?:the\s+)?tooling\b', re.I)
+BREAKDOWN = re.compile(r'\b(?:includ(?:es|ing)|of which|split|breakdown|davon|enthält)\b', re.I)
+CHARGE_TOTAL = re.compile(r'\b(?:sub)?total\b|\bgesamt\b', re.I)
+
 
 TABLE_TOTAL = re.compile(r'\b(?:total(?: price| amount)?|extended (?:price|amount)|gesamt(?:preis|betrag|wert)?|summe)\b', re.I)
 TABLE_TOOL = re.compile(r'\b(?:tooling|werkzeug(?:e|kosten)?)\b', re.I)
@@ -178,10 +196,12 @@ def table_row(columns, divisor, line):
     if not re.search(r'[^\W\d_]', description):
         return None
     is_tooling = bool(TABLE_TOOL.search(description))
-    if not is_tooling and (TOTAL.search(description) or any(
+    charge = PATTERNS['engineering'].search(description)
+    if not (is_tooling or charge) and (TOTAL.search(description) or any(
             pattern.search(description) for pattern in PATTERNS.values())):
         return None
-    fields = ('tooling',) if is_tooling else ('quantity', 'unit_price')
+    fields = ('tooling',) if is_tooling else ('engineering',) if charge else ('quantity', 'unit_price')
+    category = engineering_category(charge[0]) if charge else None
     bridged = zip(cells, cells[1:] + [None])
     if any(not TABLE_ROW_SPACING.fullmatch(line[cell.end():following.start() if following else len(line)])
            for cell, following in bridged):
@@ -192,21 +212,62 @@ def table_row(columns, divisor, line):
         codes.add(currency_code(currency[0]))
     if (len(codes) > 1 or any(value is None for value in values.values()) or any(money(prefix))
             or re.search(rf'{NUMBER}\s*{PIECES}(?=\W|$)', prefix, re.I)):
-        return fields, None, None
+        return fields, None, None, category
     currency = next(iter(codes), None)
     quantity, rate = values['quantity'], values['unit_price'] / divisor
     if quantity <= 0 or rate < 0 or (not is_tooling and rate == 0):
-        return fields, None, currency
+        return fields, None, currency, category
     extended = quantity * rate
     if 'total' in columns and extended != values['total']:
-        return fields, None, currency
-    if is_tooling:
-        return fields, (extended,), currency
-    return fields, (quantity, rate), currency
+        return fields, None, currency, category
+    if is_tooling or charge:
+        return fields, (extended,), currency, category
+    return fields, (quantity, rate), currency, None
 
 
 def currency_code(token):
     return {'€': 'EUR', '£': 'GBP', '$': 'USD'}.get(token, token.upper())
+
+
+def engineering_category(title):
+    if CHARGE_TOTAL.search(title):
+        return 'total'
+    if re.search(r'\b(?:engineering|nre|development|entwicklung)', title, re.I):
+        return 'engineering'
+    if re.search(r'\b(?:programming|programmierung)', title, re.I):
+        return 'programming'
+    if re.search(r'\b(?:first[ -]article|erstmuster)', title, re.I):
+        return 'first article'
+    return 'samples'
+
+
+def charge_candidates(field, line, before):
+    amount_text, context = labelled(field, line, before)
+    if not amount_text:
+        if field == 'tooling' and TOOLING_INCLUSION.search(line):
+            yield INCLUDED, None, None
+        return
+    category = None
+    if field == 'engineering':
+        title = PATTERNS[field].search(line) or PATTERNS[field].search(before)
+        category = engineering_category(title[0])
+    if field == 'engineering' and BUNDLED_ENGINEERING.search(context):
+        yield BUNDLED, category, None
+        return
+    if PIECE_INCLUSION.search(context) or field == 'tooling' and TOOLING_INCLUSION.search(context):
+        yield INCLUDED, category, None
+        return
+    if field == 'tooling' and TOTAL.search(line):
+        return
+    if field == 'engineering' and (DENOMINATOR.search(context)
+            or re.search(r'\b(?:per year|per month|annually|monthly|pro jahr)\b', context, re.I)):
+        return
+    breakdown = BREAKDOWN.search(amount_text)
+    payload = amount_text[:breakdown.start()] if breakdown else amount_text
+    charges = list(money(payload))
+    if len(charges) == 1:
+        n, code, _ = charges[0]
+        yield n, category, code
 
 
 def candidates(pages):
@@ -235,14 +296,14 @@ def candidates(pages):
             if price_table:
                 row = table_row(*price_table, source)
                 if row is not None:
-                    fields, values, code = row
+                    fields, values, code, category = row
                     if code:
                         add('currency', code, page, source)
                     if values is None:
                         unclear.update(fields)
                     else:
                         for field, value in zip(fields, values):
-                            add(field, value, page, source, currency=code if field != 'quantity' else None)
+                            add(field, value, page, source, category, code if field != 'quantity' else None)
                     before, table = '', 0
                     continue
                 if TOTAL.search(line) or FOOTER.search(line) or any(
@@ -275,10 +336,18 @@ def candidates(pages):
                     if n is not None:
                         add('lead_time_days', n * (7 if match[2].lower().startswith(('week', 'woch')) else 1),
                             page, source)
-            tool, _ = labelled('tooling', line, before)
-            if tool and not TOTAL.search(line):
-                for n, code, _ in money(tool):
-                    add('tooling', n, page, source, currency=code)
+            minimum, _ = labelled('moq', line, before)
+            if minimum and len(TOKEN.findall(minimum)) == 1:
+                n = number(TOKEN.search(minimum)[0], integral=True)
+                if n and n > 0:
+                    add('moq', n, page, source)
+            for field in ('tooling', 'engineering'):
+                charges = list(charge_candidates(field, line, before))
+                for amount, category, code in charges:
+                    add(field, amount, page, source, category, code)
+                if (field == 'engineering' and not charges and explicit_field_label(field, line)
+                        and not PATTERNS[field].fullmatch(line)):
+                    unclear.add(field)
             for n, tier, code in unit_prices(line, before, table):
                 add('unit_price', n, page, source, tier, code)
             for _, code, _ in money(line):
@@ -308,13 +377,54 @@ def resolved_prices(options, quantity):
     return feasible
 
 
+def verify_engineering(available, full, claim, currency):
+    totals = [item for item in available if item[3] == 'total']
+    if totals:
+        available = totals + [item for item in available if item[0] in (INCLUDED, BUNDLED)]
+    elif any(item[3] == 'total' for item in full):
+        return None
+    certified = dict.fromkeys((n, page, line, category) for n, page, line, category, code in available
+                              if code in (None, currency) and (n, page, line, category, code) in full)
+    if not certified or len({item[3] for item in certified}) != len(certified):
+        return None
+    entries = claim if isinstance(claim, list) else [claim]
+    if len(entries) != len(certified):
+        return None
+    attached = []
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {'value', 'page', 'line'}:
+            return None
+        value, page, line = entry['value'], entry['page'], entry['line']
+        if type(page) is not int or not isinstance(line, str):
+            return None
+        if value not in (BUNDLED, INCLUDED):
+            value = claim_number(value)
+        matches = [item for item in certified if item[:3] == (value, page, line)]
+        if len(matches) != 1:
+            return None
+        certified.pop(matches[0])
+        attached.append((value, page, line))
+    parts = tuple(value for value, _, _ in attached)
+    amounts = [part for part in parts if isinstance(part, Decimal)]
+    total = sum(amounts) if amounts else INCLUDED if INCLUDED in parts else BUNDLED
+    return total, tuple((page, line) for _, page, line in attached), parts
+
+
+def explicit_field_label(field, line):
+    label = PATTERNS[field].search(re.sub(r'\s+', ' ', line))
+    if not label:
+        return False
+    return field != 'engineering' or any(sep in label[0] for sep in ':=–') or label.end() == len(line)
+
+
 def verify_fields(document, claims):
     verified, warnings, sources = {}, [], {}
     if not document or document['status'] == 'scan':
         return dict.fromkeys(EXPECTED_FIELDS, SCAN if document else MISSING), warnings, sources
     visible, visible_unclear = candidates(document['visible'])
     full, full_unclear = candidates(document['pages'])
-    order = ('supplier', 'currency', 'quantity', 'unit_price', 'tooling', 'lead_time_days', 'payment_terms')
+    order = ('supplier', 'currency', 'quantity', 'unit_price', 'tooling', 'lead_time_days',
+             'payment_terms', 'moq', 'engineering')
     for field in order:
         claim = claims.get(field)
         available = [] if field in visible_unclear else visible[field]
@@ -322,27 +432,37 @@ def verify_fields(document, claims):
             available = resolved_prices(available, verified['quantity'])
             if any(item[3] is not None for item in full[field]) and not any(item[3] is not None for item in visible[field]):
                 available = []
-        if field in ('unit_price', 'tooling'):
-            available = [item for item in available if verified['currency'] not in (MISSING, CHECK)
+        if field in ('unit_price', 'tooling', 'engineering'):
+            available = [item for item in available if item[0] in (INCLUDED, BUNDLED)
+                         or verified['currency'] not in (MISSING, CHECK)
                          and (item[4] is None or item[4] == verified['currency'])]
+        if field == 'engineering':
+            matched = verify_engineering(available, full[field], claim, verified['currency'])
+            if matched:
+                verified[field], sources[field], verified['engineering_parts'] = matched
+                continue
         if field == 'supplier' and any(PATTERNS['supplier'].search(item[2]) for item in available):
             available = [item for item in available if PATTERNS['supplier'].search(item[2])]
         value = page = line = None
         if isinstance(claim, dict) and set(claim) == {'value', 'page', 'line'}:
             value, page, line = (claim[key] for key in ('value', 'page', 'line'))
-            if field in NUMERIC_FIELDS:
+            if field in NUMERIC_FIELDS and not (field == 'tooling' and value == INCLUDED):
                 value = claim_number(value)
             elif isinstance(value, str):
                 value = re.sub(r'\s+', ' ', value).strip()
         values = {item[0] for item in available}
-        if value is not None and type(page) is int and isinstance(line, str) and len(values) == 1 and any(
+        if field != 'engineering' and value is not None and type(page) is int and isinstance(line, str) and len(values) == 1 and any(
                 (value, page, line) == item[:3] and item in full[field] for item in available):
             verified[field] = value
             sources[field] = (page, line)
         else:
             hidden = any(PATTERNS[field].search(line) for rows in document['tainted'] for line in rows)
-            unclear = bool(full[field] or field in full_unclear or hidden or claim not in (None, MISSING))
-            verified[field] = status = CHECK if unclear else MISSING
+            mentioned = field in ('engineering', 'moq', 'tooling') and any(
+                explicit_field_label(field, line) for rows in document['visible'] for line in rows)
+            unclear = bool(full[field] or field in full_unclear or hidden or mentioned or claim not in (None, MISSING))
+            verified[field] = CHECK if unclear else MISSING
+            if field in ('moq', 'engineering') and not unclear:
+                continue
             reason = ' · check by hand. Unverified values are excluded from calculations.' if unclear else ' not stated.'
             warnings.append(LABELS[field] + reason)
     return verified, warnings, sources

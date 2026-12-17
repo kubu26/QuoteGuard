@@ -35,7 +35,8 @@ def quote_record(supplier, unit, tooling, volume=1250, days=37, payment=None, hi
         lines += ['Payment terms', payment]
         row['payment_terms'] = (payment, payment)
     claims = {key: {'value': value, 'page': 1, 'line': line} for key, (value, line) in row.items()}
-    claims.setdefault('payment_terms', 'not stated')
+    for field in ('payment_terms', 'moq', 'engineering'):
+        claims.setdefault(field, 'not stated')
     return document(lines + list(hidden), hidden=hidden), claims
 
 

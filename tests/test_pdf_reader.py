@@ -38,7 +38,7 @@ class ReaderTests(unittest.TestCase):
                            payment_terms=('30 Tage netto', 2, second[3]))
         verified, warnings, sources = verify_fields(document(first, second), submitted)
         self.assertEqual({key: str(value) for key, value in verified.items()},
-                         {key: str(entry['value']) for key, entry in submitted.items()})
+                         {key: str(entry['value']) if isinstance(entry, dict) else entry for key, entry in submitted.items()})
         self.assertEqual(warnings, [])
         self.assertEqual(sources['unit_price'], (2, second[0]))
         self.assertFalse(any(AI_INSTRUCTION.search(line) for line in first))
@@ -139,13 +139,18 @@ class ReaderTests(unittest.TestCase):
             worker.write_text('import time\ntime.sleep(10)\n')
             with patch('quote_pdf.WORKER', worker), patch('quote_pdf.PDF_TIMEOUT_SECONDS', .08):
                 self.assertIsNone(read_pdf(b'unused'))
+            # Darwin's Python mapping needs a larger test cap. The guest
+            # constant above is the limit used by the Linux entry point.
+            cap = (1024 ** 4) if sys.platform == 'darwin' else MEMORY_BYTES
             worker.write_text(
                 f'import sys\nsys.path.insert(0, {str(ROOT / "cost_model")!r})\n'
                 'from pdf_worker import cap_memory\nimport mmap\n'
-                'cap_memory()\n'
-                'try:\n mmap.mmap(-1, 768 * 1024 * 1024)\n'
+                f'cap_memory({cap})\n'
+                f'try:\n mmap.mmap(-1, {cap * 2})\n'
                 'except (OSError, MemoryError):\n sys.exit(71)\n'
                 'print("{}")\n')
+            probe = subprocess.run([sys.executable, '-I', '-B', worker], capture_output=True, timeout=6)
+            self.assertEqual(probe.returncode, 71, probe.stderr.decode())
             with patch('quote_pdf.WORKER', worker):
                 self.assertIsNone(read_pdf(b'unused'))
 

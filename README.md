@@ -80,13 +80,21 @@ and [restart revalidation](https://github.com/NVIDIA/OpenShell/blob/v0.1.12/crat
 ## Report
 
 The comparison table separates the reference variance from the percentage
-above the lowest unit price. Year-one bars show unit price and tooling per
-piece. The spend table shows years 1–3 and marks the lowest value when annual
+above the lowest unit price. Year-one bars show the unit price and one-time
+charges per piece. Separate engineering charges count once in year-one cost,
+spend and payback. Costs explicitly included in the piece price stay in the
+unit price. Included tooling is excluded from tooling medians and payback.
+The report shows how much demand a minimum order covers and flags orders
+above three months of annual demand. The spend table shows years 1–3 and marks the lowest value when annual
 volumes and all required values are comparable. The Mac validator permits
 only fixed width classes on bar spans in addition to the fixed report header
 and plain HTML body.
 
 ## Local checks
 
+The PDF worker tests use the project-local pypdf wheel pinned in
+[cost_model/pdf-requirements.txt](cost_model/pdf-requirements.txt). The
+[fixture set](tests/fixtures/mixed-quotes) contains five readable fictional
+quotes and a separate image-only scan.
+
     python3 -B -m unittest discover -s tests -v
-    node tests/check-exec-override.mjs

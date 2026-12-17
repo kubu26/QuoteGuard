@@ -13,9 +13,10 @@ sys.path[:0] = [str(ROOT / 'cost_model'), str(ROOT / 'scripts')]
 from build_rootfs import approved_files, pinned_pdf_library
 from input_bytes import MAX_PAGES, MAX_PDF_BYTES, MAX_TEXT_BYTES
 from live import snapshot_quotes
-from model import findings
+from model import (ENGINEERING_FINDING, INCLUDED_ENGINEERING_FINDING, INCLUDED_TOOLING_FINDING, MOQ_FINDING,
+                   build_report, check_question, findings, question_context)
 from quote_pdf import read_pdf
-from source_lines import CHECK, verify_fields
+from source_lines import CHECK, INCLUDED, MISSING, SCAN, verify_fields
 
 
 class GeneratedPDFTests(unittest.TestCase):
@@ -157,6 +158,95 @@ class GeneratedPDFTests(unittest.TestCase):
             manifest, payloads = snapshot_quotes(root)
             self.assertEqual(payloads, {'A': quote, 'B': quote})
             self.assertIsNone(manifest['C']['sha256'])
+
+    def test_five_mixed_layouts_and_scan_cover_the_commercial_findings(self):
+        directory = ROOT / 'tests/fixtures/mixed-quotes'
+        expected = (
+            ('Alderfen Machining', '22.25', 4200, 28, '30 days from invoice', None, 1800),
+            ('Felsenquell Feinmechanik', '12.40', 14800, 28, '45 Tage netto', 1600, None),
+            ('Sedgehaven Toolworks', '17.35', INCLUDED, 28, '60 days after acceptance', None, None),
+            ('Merrowgate Precision', '18.15', 4000, 42, '30 days from dispatch', None, INCLUDED),
+            ('Quincefield Works', '17.90', 4600, 31, '14 days from invoice', None, None),
+        )
+        prefixes = (
+            ('Supplier:', 'Unit price:', 'Tooling:', 'Lead time:', 'Payment terms:', 'NRE charge:'),
+            ('Lieferant:', 'Stückpreis:', 'Werkzeugkosten:', 'Lieferzeit:', 'Zahlungsziel:', ''),
+            ('Supplier:', 'Unit price:', 'Tooling included', 'Lead time:', 'Payment terms:', ''),
+            ('Supplier:', 'Unit price:', 'Tooling:', 'Lead time:', 'Payment terms:', 'Engineering fee'),
+            ('Supplier:', 'From 1,000 pieces', 'Tooling:', 'Lead time:', 'Payment terms:', ''),
+        )
+        submitted, sources = {}, {}
+
+        def source_entry(data, value, prefix):
+            return next((value, i, line) for i, page in enumerate(data['pages'], 1) for line in page
+                        if line.startswith(prefix))
+
+        for label, pdf, values, labels in zip('ABCDE', sorted((directory / 'live').glob('*.pdf')), expected, prefixes):
+            data = self.read(pdf.read_bytes())
+            self.assertFalse(data['unexpected'])
+            supplier, unit, tool, lead, payment, minimum, engineering = values
+            record = {key: source_entry(data, value, prefix)
+                      for key, value, prefix in zip(('supplier', 'unit_price', 'tooling', 'lead_time_days', 'payment_terms'),
+                                                    (supplier, unit, tool, lead, payment), labels)}
+            record['currency'] = ('EUR', record['unit_price'][1], record['unit_price'][2])
+            record['quantity'] = source_entry(data, 1250, 'Jahresmenge:' if label == 'B' else 'Annual ')
+            if minimum is not None:
+                record['moq'] = source_entry(data, minimum, 'Mindestbestellmenge:')
+            if engineering is not None:
+                record['engineering'] = source_entry(data, engineering, labels[-1])
+            submitted[label] = claims(**record)
+            sources[label] = (pdf.name, data)
+        raster = directory / '06-raster-scan.pdf'
+        sources['F'] = (raster.name, self.read(raster.read_bytes()))
+        result = findings(submitted, sources=sources)
+        a, b, c, d, e, scan = result['quotes']
+        self.assertEqual((a['band'], b['band']), ('HIGH', 'LOW'))
+        self.assertEqual([q['label'] for q in result['quotes'] if 'tooling' in q['types']], ['B'])
+        self.assertEqual([q['year_one'] for q in (a, b, c, d, e)],
+                         ['EUR 27.05', 'EUR 24.24', 'EUR 17.35', 'EUR 21.35', 'EUR 21.58'])
+        self.assertEqual((a['spend'][1], c['spend'][1]), (33812.5, 21687.5))
+        self.assertEqual(result['payback'], [])
+        self.assertEqual(b['tooling_reference'], 4200)
+        self.assertIn(MOQ_FINDING, b['types'])
+        self.assertIn(ENGINEERING_FINDING, a['types'])
+        self.assertIn(INCLUDED_TOOLING_FINDING, c['types'])
+        self.assertIn(INCLUDED_ENGINEERING_FINDING, d['types'])
+        self.assertIn('15.4 months', ' '.join(b['notes']))
+        self.assertIn('EUR 19,840.00', ' '.join(b['flags']))
+        self.assertIn('350 extra pieces worth EUR 4,340.00', ' '.join(b['notes']))
+        self.assertGreaterEqual(len({q['fields']['payment_terms'] for q in (a, b, c, d, e)}), 3)
+        self.assertEqual(scan['status'], SCAN)
+        self.assertEqual((e['fields']['moq'], e['fields']['engineering']), (MISSING, MISSING))
+        self.assertEqual(e['flags'], [])
+
+        context = question_context(result)
+        self.assertEqual(context['B']['quote']['minimum_order_pcs'], '1600')
+        self.assertEqual(context['A']['quote']['engineering'], ['1800'])
+        self.assertNotIn('14800', repr(context['A']))
+        serialized = repr(context)
+        for forbidden in ('year_one', 'spend', 'median', '19,840', '4,340', '21.35'):
+            self.assertNotIn(forbidden, serialized)
+        for quote, question in (
+                (a, 'Which deliverables are covered by the separate engineering charge of EUR 1,800?'),
+                (b, 'Can you offer scheduled releases against a minimum order of 1,600 pieces?'),
+                (c, 'How much tooling is included per piece, for how many pieces, what pricing applies afterwards, and who owns the tool?'),
+                (d, 'How much engineering is included per piece, when does that charge end, and what unit price applies afterwards?')):
+            self.assertEqual(check_question(question, quote, result), question)
+        for quote, question in (
+                (e, 'Can you confirm your minimum order?'),
+                (b, 'Can you confirm the separate engineering charge?'),
+                (a, 'How much tooling is included in the price?'),
+                (a, 'Can you offer EUR 1,250 for the quoted scope?'),
+                (c, 'Can you include tooling for EUR 1,800?'),
+                (b, 'Can you confirm the minimum order covers EUR 19,840?')):
+            self.assertEqual(check_question(question, quote, result), 'blocked')
+
+        report = build_report(submitted, {label: ['Can you confirm the quoted scope?'] for label in submitted},
+                              None, 'absent', sources=sources)
+        self.assertIn(b'NRE charge: EUR 1,800.00 one-time', report)
+        self.assertIn(b'Engineering source, page 2', report)
+        self.assertIn(b'Minimum order quantity source, page 1', report)
+        self.assertIn(b'Scan, check by hand', report)
 
     def test_original_demo_bytes_keep_approved_numbers(self):
         sources, submitted = demo_batch()
