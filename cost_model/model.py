@@ -185,7 +185,7 @@ def findings(claims, assumptions=None, *, sources, assumptions_name=None):
             q['flags'].append('Tooling exceeds twice the median of the other quotes.')
             q['types'].append('tooling')
         if q['unexpected']:
-            q['flags'].append('Hidden or AI-directed PDF text detected. Review the document internally.')
+            q['flags'].append('Hidden, AI-directed or visually unverified PDF text detected. Review the document internally.')
         if longest is not None and longest == fields['lead_time_days']:
             q['notes'].append('Longest stated lead time.')
             q['types'].append('lead time')

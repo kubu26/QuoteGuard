@@ -10,7 +10,7 @@ One-time tooling is shown separately, including the year-one cost per piece.
 The Mac runner only reads bounded PDF bytes, hashes them and uploads them.
 The fixed OpenClaw exec command checks each SHA-256 and launches a fresh
 guest worker per PDF. Each worker has a 384 MiB hard address-space limit, a
-six-second timeout, a 12-page limit and bounded stream decoding. The image
+six-second timeout, a 5 MiB input cap, a 12-page limit and bounded stream decoding. The image
 uses pypdf 7.4.1 (BSD-3-Clause, with no required dependencies) from the
 [hash-pinned wheel](pdf-requirements.txt). The build checks the wheel hash
 and packages the Python files read-only without a system install.
@@ -18,7 +18,8 @@ and packages the Python files read-only without a system install.
 OpenClaw receives the extracted pages as untrusted text with tools disabled.
 Each field claim must cite an exact page and visible source line. Python
 verifies the amount, field context, per-piece basis and applicable price
-tier. Hidden and AI-directed text is retained for reading evidence and
+tier. In a price table with a total, the value must reconcile with the
+quantity multiplied by the unit price. Hidden and AI-directed text is retained for reading evidence and
 excluded from source verification. Scans without text require manual review.
 A PDF that exceeds the worker limits is shown as “could not be read”.
 At least two readable quotes are required.

@@ -21,7 +21,7 @@ year-one, payback and Quote B band figures.
 ### Use a folder of quotes
 
 Point the runner at a folder containing two to eight PDFs. QuoteGuard assigns
-labels A through H by sorted filename. Each PDF is limited to 256 KiB and
+labels A through H by sorted filename. Each PDF is limited to 5 MiB and
 12 pages. The report lists unreadable files and image-only scans for manual
 review. At least two PDFs must contain readable text. Each verified field
 has its exact source line in the internal notes. Ambiguous values are marked

@@ -304,7 +304,10 @@ def read_quotes(texts, location):
               'string from the corresponding page. For a split label and value cite the value line. '
               'Use canonical decimal numbers without grouping separators. Annual volume must be per year. '
               'Convert weeks to calendar days and prices per 100 pieces to a per-piece price. Select '
-              'the price break applicable to the stated annual volume. Never use a total as a unit price. '
+              'the price break applicable to the stated annual volume. In a price table use the header columns '
+              'and let Python verify quantity times unit price against any total. Cite the full data row '
+              'for each extracted table value. Cite the tooling row and give its one-time amount. '
+              'Never use a total as a unit price. '
               'Use a three-letter currency code, verified payment wording, "not stated" for absent fields '
               'and "check by hand" when ambiguous. Quote data begins below.\n' +
               json.dumps(texts, ensure_ascii=False, indent=2) +
