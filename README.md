@@ -67,6 +67,15 @@ network policy stays deny-all.
 [VM admission check](https://github.com/NVIDIA/OpenShell/blob/v0.1.12/crates/openshell-driver-vm/src/driver.rs#L1594-L1615)
 and [restart revalidation](https://github.com/NVIDIA/OpenShell/blob/v0.1.12/crates/openshell-driver-vm/src/driver.rs#L2486-L2495).
 
+## Report
+
+The comparison table separates the reference variance from the percentage
+above the lowest unit price. Year-one bars show unit price and tooling per
+piece. The spend table shows years 1–3 and marks the lowest value when annual
+volumes and all required values are comparable. The Mac validator permits
+only fixed width classes on bar spans in addition to the fixed report header
+and plain HTML body.
+
 ## Local checks
 
     python3 -B -m unittest discover -s tests -v

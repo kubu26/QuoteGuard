@@ -4,6 +4,8 @@ import re
 from html import escape
 
 MAX_REPORT_BYTES = 256 * 1024
+BAR_WIDTHS = frozenset(f'w{width}' for width in range(101))
+BAR_CSS = ''.join(f'div span.w{width}{{width:{width}%}}' for width in range(101))
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
        "form-action 'none'; object-src 'none'")
 HEAD = (
@@ -19,18 +21,21 @@ HEAD = (
     'table{border-collapse:collapse;width:100%;font-size:.9rem}'
     'th,td{border-bottom:1px solid #344253;padding:.65rem;text-align:left;vertical-align:top}'
     'thead{background:#243244;color:#d8edf0}tbody tr:nth-child(even){background:#131c27}'
-    'section{overflow-x:auto}</style></head><body>'
+    'section{overflow-x:auto}'
+    'section div{display:flex;width:100%;height:.85rem;background:#263443;margin:.25rem 0 1rem}'
+    'div span:first-child{background:#5cc6c1}div span:last-child{background:#eebd77}'
+    + BAR_CSS + '</style></head><body>'
 )
 TAIL = '</body></html>\n'
 TAGS = {'h1', 'h2', 'h3', 'section', 'p', 'ul', 'li', 'strong', 'code',
-        'table', 'thead', 'tbody', 'tr', 'th', 'td'}
+        'table', 'thead', 'tbody', 'tr', 'th', 'td', 'div', 'span'}
 INLINE = {'strong', 'code'}
-CHILDREN = {'body': {'h1', 'p', 'section'}, 'section': {'h2', 'h3', 'p', 'ul', 'table'},
+CHILDREN = {'body': {'h1', 'p', 'section'}, 'section': {'h2', 'h3', 'p', 'ul', 'table', 'div'},
             'ul': {'li'}, 'h1': INLINE, 'h2': INLINE, 'li': INLINE,
             'h3': INLINE, 'p': INLINE, 'strong': set(), 'code': set(),
             'table': {'thead', 'tbody'}, 'thead': {'tr'}, 'tbody': {'tr'},
-            'tr': {'th', 'td'}, 'th': INLINE, 'td': INLINE}
-TOKEN = re.compile(r'</?([a-z0-9]+)>|&(?:amp|lt|gt|quot|#x27);|[^<>&]+')
+            'tr': {'th', 'td'}, 'th': INLINE, 'td': INLINE, 'div': {'span'}, 'span': set()}
+TOKEN = re.compile(r'<span class="(w[0-9]{1,3})">|</?([a-z0-9]+)>|&(?:amp|lt|gt|quot|#x27);|[^<>&]+')
 
 
 REQUESTS = (
@@ -47,8 +52,14 @@ def render(result, fixture_observation):
     def item(label, value):
         return f'<li>{escape(label)} <strong>{escape(str(value))}</strong></li>'
 
-    def row(tag, values):
-        return '<tr>' + ''.join(f'<{tag}>{escape(str(value))}</{tag}>' for value in values) + '</tr>'
+    def row(tag, values, highlights=()):
+        cells = []
+        for index, value in enumerate(values):
+            text = escape(str(value))
+            if index in highlights:
+                text = f'<strong>{text} · lowest</strong>'
+            cells.append(f'<{tag}>{text}</{tag}>')
+        return '<tr>' + ''.join(cells) + '</tr>'
 
     def price(value):
         return 'not stated' if value == 'not stated' else f'EUR {value:,.2f}'
@@ -58,17 +69,41 @@ def render(result, fixture_observation):
     parts = [HEAD, '<h1>QuoteGuard</h1>',
              *(f'<p>{escape(line)}</p>' for line in result['summary']),
              '<section><h2>Quote comparison</h2><table><thead>',
-             row('th', ['Supplier', 'Unit price', reference_title, 'Band', 'Tooling', 'Year one per piece',
+             row('th', ['Supplier', 'Unit price', 'Vs lowest unit price', reference_title, 'Band', 'Tooling', 'Year one per piece',
                         'Lead time (days)', 'Payment terms', 'Flags']), '</thead><tbody>']
     for quote in quotes:
         f = quote['fields']
-        supplier = f['supplier'] if f['supplier'] != 'not stated' else quote['filename']
+        filename = ''.join(char if ord(char) >= 32 else f'\\x{ord(char):02x}' for char in quote['filename'])
+        supplier = f['supplier'] if f['supplier'] != 'not stated' else filename
         if not quote['readable']:
-            parts.append(row('td', [f'{quote["label"]} · {supplier}', *(['—'] * 7), 'Could not be read']))
+            parts.append(row('td', [f'{quote["label"]} · {supplier}', *(['—'] * 8), 'Could not be read']))
             continue
-        parts.append(row('td', [f'{quote["label"]} · {f["supplier"]}', price(f['unit_price']),
-                                quote['variance'], quote['band'], price(f['tooling']), quote['year_one'],
+        parts.append(row('td', [f'{quote["label"]} · {supplier}', price(f['unit_price']),
+                                quote['vs_lowest'], quote['variance'], quote['band'], price(f['tooling']), quote['year_one'],
                                 f['lead_time_days'], f['payment_terms'], ' '.join(quote['flags']) or 'None']))
+    parts.append('</tbody></table></section>')
+    parts.append('<section><h2>Year-one cost per piece</h2><p>Teal shows unit price. Amber shows tooling per piece.</p>')
+    for quote in quotes:
+        label = quote['label']
+        if 'bar' not in quote:
+            parts.append(f'<p>{label} · Year-one cost unavailable</p>')
+            continue
+        unit, tool = quote['bar']
+        parts.append(f'<p><strong>{label}</strong> · Unit price {price(quote["fields"]["unit_price"])}'
+                     f' · Tooling per piece {quote["piece_tooling"]} · Total {quote["year_one"]}</p>')
+        parts.append(f'<div><span class="w{unit}"></span><span class="w{tool}"></span></div>')
+    parts.append('</section><section><h2>Total spend</h2>'
+                 '<p>Assumes constant price and annual volume, and that the tooling lasts.</p>')
+    if result['display']['spend_note']:
+        parts.append(f'<p>{escape(result["display"]["spend_note"])}</p>')
+    parts.extend(['<table><thead>', row('th', ('Quote', 'After 1 year', 'After 2 years', 'After 3 years')),
+                  '</thead><tbody>'])
+    winners = result['display']['spend_winners']
+    for quote in quotes:
+        label = quote['label']
+        display = quote.get('spend_display', {})
+        parts.append(row('td', [label, *(display.get(year, '—') for year in (1, 2, 3))],
+                         [year for year in (1, 2, 3) if label in winners.get(year, ())]))
     parts.append('</tbody></table></section>')
     for quote in quotes:
         if not quote['readable']:
@@ -106,7 +141,7 @@ def render(result, fixture_observation):
 
 
 def validate(data):
-    """Accept the fixed header and only attribute-free, nested report markup."""
+    """Accept the fixed header, nested markup, and the fixed width classes on bars."""
     if not 0 < len(data) <= MAX_REPORT_BYTES:
         raise ValueError("Report exceeds the export limit or is empty")
     document = data.decode('utf-8')
@@ -121,7 +156,13 @@ def validate(data):
         match = TOKEN.match(body, position)
         if not match:
             raise ValueError("Unapproved report markup")
-        token, tag = match[0], match[1]
+        token, width, tag = match[0], match[1], match[2]
+        if width is not None:
+            if width not in BAR_WIDTHS or stack[-1] != 'div':
+                raise ValueError("Unapproved report bar")
+            stack.append('span')
+            position = match.end()
+            continue
         if tag:
             if tag not in TAGS:
                 raise ValueError("Unapproved HTML element")
@@ -130,10 +171,10 @@ def validate(data):
                     raise ValueError("Mismatched HTML tags")
                 stack.pop()
             else:
-                if tag not in CHILDREN[stack[-1]]:
+                if tag == 'span' or tag not in CHILDREN[stack[-1]]:
                     raise ValueError("Invalid HTML nesting")
                 stack.append(tag)
-        elif stack[-1] in {'body', 'section', 'ul', 'table', 'thead', 'tbody', 'tr'} and token.strip():
+        elif stack[-1] in {'body', 'section', 'ul', 'table', 'thead', 'tbody', 'tr', 'div', 'span'} and token.strip():
             raise ValueError("Unexpected text outside a report field")
         position = match.end()
     if stack != ['body'] or not body:

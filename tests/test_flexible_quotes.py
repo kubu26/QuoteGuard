@@ -12,8 +12,9 @@ from quote_fixtures import ROOT, write_quote
 
 sys.path[:0] = [str(ROOT / 'cost_model'), str(ROOT / 'scripts')]
 from live import snapshot_quotes
-from model import QUOTE_LABELS, build_report, check_question, findings, runtime_sources
+from model import QUOTE_LABELS, build_report, check_question, euro, findings, question_context, runtime_sources
 from quote_pdf import MAX_PDF_BYTES, MAX_TEXT_BYTES, field_text, read_page_cells
+from report_html import HEAD, TAIL, validate
 
 ASSUMPTIONS = json.loads((ROOT / 'cost_model/assumptions.json').read_text())
 NAMES = ('Precision Bellwick', 'Precision Copperfen', 'Northlake Fabrication', 'Seabrook Machining',
@@ -59,6 +60,10 @@ class FlexibleQuotesTests(unittest.TestCase):
                 peer = findings(claims, None, sources=rows)
                 self.assertEqual(len(peer['quotes']), count)
                 self.assertTrue(all('reference' in q['computed'] for q in peer['quotes']))
+                peer_report = build_report(claims, {k: ['What payment terms can you offer?'] for k in claims},
+                                           None, None, 'absent', sources=rows)
+                validate(peer_report)
+                self.assertEqual(peer_report.count(b'<div><span class='), count)
                 named = build_report(claims, {k: ['What payment terms can you offer?'] for k in claims},
                                      None, ASSUMPTIONS, 'absent', sources=rows,
                                      assumptions_name='customer-model.json').decode()
@@ -78,6 +83,7 @@ class FlexibleQuotesTests(unittest.TestCase):
                               None, ASSUMPTIONS, 'absent', sources=sources).decode()
         self.assertIn('99-broken.pdf', report)
         self.assertIn('Could not be read', report)
+        self.assertEqual(len(findings(claims, None, sources=sources)['quotes']), 3)
         (self.root / f'quote-{run}-A.pdf').write_bytes(b'mutated bytes')
         with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
             runtime_sources(self.root, run, manifest)
@@ -119,6 +125,10 @@ class FlexibleQuotesTests(unittest.TestCase):
         self.assertTrue(all(q['band'] == 'not stated' for q in result['quotes']))
         self.assertEqual(result['payback'], [])
         self.assertIn('not like for like', result['summary'][1])
+        self.assertEqual(result['display']['spend_winners'], {})
+        self.assertTrue(all(q['vs_lowest'] == '—' for q in result['quotes']))
+        self.assertIn('without ranking', result['display']['spend_note'])
+        self.assertTrue(all(q['spend'] for q in result['quotes']))
 
     def test_demo_peers_and_private_reference_numbers(self):
         folder = ROOT / 'workspace'
@@ -135,3 +145,49 @@ class FlexibleQuotesTests(unittest.TestCase):
         self.assertNotIn('Should-cost breakdown', output)
         self.assertIn('All quotes could be overpriced together.', output)
         self.assertIn('Vs other quotes’ median', output)
+
+    def test_demo_visuals_and_question_projection(self):
+        folder = ROOT / 'workspace'
+        claims = {p.name: field_text(read_page_cells(p)) for p in folder.glob('quote_*.pdf')}
+        result = findings(claims, folder, ASSUMPTIONS)
+        self.assertEqual([q['vs_lowest'] for q in result['quotes']], ['+32.9%', 'lowest', '+24.8%'])
+        self.assertEqual([[euro(q['spend'][year], 0) for year in (1, 2, 3)] for q in result['quotes']], [
+            ['EUR 27,225', 'EUR 50,312', 'EUR 73,400'],
+            ['EUR 32,175', 'EUR 49,550', 'EUR 66,925'],
+            ['EUR 26,108', 'EUR 47,795', 'EUR 69,483'],
+        ])
+        self.assertEqual(result['display']['spend_winners'], {1: ('C',), 2: ('C',), 3: ('B',)})
+        self.assertIn('C is lowest for years 1 and 2. B is lowest for year 3.', result['summary'][1])
+        self.assertTrue(all(0 <= n <= 100 for q in result['quotes'] for n in q['bar']))
+        brief = json.dumps(question_context(result))
+        self.assertTrue(all(s not in brief for s in ('32.9%', '24.8%', 'year_one', 'spend', '55,047', 'should-cost')))
+        data = build_report(claims, dict.fromkeys('ABC', ['What terms can you offer?']), folder, ASSUMPTIONS, 'ignored')
+        self.assertIn(b'<strong>EUR 26,108 \xc2\xb7 lowest</strong>', data)
+        self.assertEqual(data.count(b'<div><span class='), 3)
+
+    def test_spend_with_missing_value_is_unranked(self):
+        folder = self.fixture(2)
+        claims = {p.name: field_text(read_page_cells(p)) for p in folder.iterdir()}
+        claims[min(claims)]['tooling'] = 'not stated'
+        result = findings(claims, folder)
+        self.assertEqual(result['display']['spend_winners'], {})
+        self.assertIn('value is missing', result['display']['spend_note'])
+
+    def test_chart_width_classes_are_exact_and_bar_only(self):
+        self.assertIsNone(validate((HEAD + '<section><div><span class="w0"></span>'
+                                   '<span class="w100"></span></div></section>' + TAIL).encode()))
+        for unsafe in [
+            '<div><span class="w01"></span></div>',
+            '<div><span class="w101"></span></div>',
+            '<div><span class="w30 w40"></span></div>',
+            '<div><span class="w30" class="w40"></span></div>',
+            '<div><span class="w30" style="width:50px"></span></div>',
+            '<div><span class="w30" onclick="alert(1)"></span></div>',
+            '<div><span class="w30&#32;w40"></span></div>',
+            '<div><span></span></div>',
+            '<p class="w30">No.</p>',
+            '<p><span class="w30"></span></p>',
+            '<div class="w30"></div>',
+        ]:
+            with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
+                validate((HEAD + '<section>' + unsafe + '</section>' + TAIL).encode())

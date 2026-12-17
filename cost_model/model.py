@@ -212,7 +212,7 @@ def findings(claims, quote_directory, assumptions=None, *, sources=None, assumpt
         fields = q['fields']
         price, tool, quantity = (fields[k] for k in ('unit_price', 'tooling', 'quantity'))
         q.update(band=MISSING, variance=MISSING, gap=MISSING, annual_gap=MISSING, year_one=MISSING,
-                 piece_tooling=MISSING, notes=[], computed={})
+                 piece_tooling=MISSING, vs_lowest='—', spend={}, notes=[], computed={})
         reference = estimate if estimate is not None else peer_median(q, 'unit_price')
         q['tooling_reference'] = peer_median(q, 'tooling')
         if comparable and fields['currency'] == 'EUR' and price != MISSING and reference and reference > 0:
@@ -236,8 +236,10 @@ def findings(claims, quote_directory, assumptions=None, *, sources=None, assumpt
             apportioned = Fraction(tool) / Fraction(quantity)
             q['piece_tooling'] = euro(apportioned)
             if price != MISSING:
-                q['computed']['year_one'] = Fraction(price) + apportioned
+                unit = Fraction(price)
+                q['computed'].update(unit=unit, piece_tooling=apportioned, year_one=unit + apportioned)
                 q['year_one'] = euro(q['computed']['year_one'])
+                q['spend'] = {year: Fraction(tool) + unit * Fraction(quantity) * year for year in (1, 2, 3)}
         if (fields['currency'] == 'EUR' and tool != MISSING and q['tooling_reference'] is not None
                 and Fraction(tool) > q['tooling_reference'] * TOOLING_MULTIPLE):
             q['flags'].append('Tooling exceeds twice the median of the other quotes.')
@@ -260,12 +262,47 @@ def findings(claims, quote_directory, assumptions=None, *, sources=None, assumpt
             pairs = [row for row in pairs if anchor in (row['lower'], row['higher'])]
         else:
             pairs = []
+    display = report_comparisons(readable, comparable)
     return {'quotes': quotes, 'components': components, 'estimate': estimate,
-            'summary': summarize(quotes, estimate, comparison_note, assumptions_name),
-            'comparison_note': comparison_note, 'payback': pairs}
+            'summary': summarize(quotes, estimate, comparison_note, assumptions_name, display),
+            'comparison_note': comparison_note, 'payback': pairs, 'display': display}
 
 
-def summarize(quotes, estimate, comparison_note=None, assumptions_name=None):
+def report_comparisons(readable, comparable):
+    prices = [q['fields']['unit_price'] for q in readable]
+    if comparable and MISSING not in prices and all(q['fields']['currency'] == 'EUR' for q in readable):
+        lowest = min(prices)
+        for quote in readable:
+            price = quote['fields']['unit_price']
+            if price == lowest:
+                quote['vs_lowest'] = 'lowest'
+            elif lowest > 0:
+                difference = (Fraction(price) / Fraction(lowest) - 1) * 100
+                quote['vs_lowest'] = display_number(difference, 1, True) + '%'
+    bar_quotes = [q for q in readable if 'year_one' in q['computed']]
+    maximum = max((q['computed']['year_one'] for q in bar_quotes), default=0)
+    for quote in bar_quotes:
+        values = quote['computed']
+        total = int(values['year_one'] / maximum * 100 + Fraction(1, 2)) if maximum else 0
+        unit = int(values['unit'] / maximum * 100 + Fraction(1, 2)) if maximum else 0
+        quote['bar'] = (unit, total - unit)
+    all_spend = all(q['spend'] for q in readable)
+    winners = {}
+    if comparable and all_spend:
+        for year in (1, 2, 3):
+            amount = min(q['spend'][year] for q in readable)
+            winners[year] = tuple(q['label'] for q in readable if q['spend'][year] == amount)
+    note = None
+    if not comparable:
+        note = 'Annual volumes differ or are missing. The spend totals are shown without ranking.'
+    elif not all_spend:
+        note = 'A required price or tooling value is missing. The spend totals are shown without ranking.'
+    for quote in readable:
+        quote['spend_display'] = {year: euro(total, 0) for year, total in quote['spend'].items()}
+    return {'spend_winners': winners, 'spend_note': note}
+
+
+def summarize(quotes, estimate, comparison_note=None, assumptions_name=None, display=None):
     def ranked(items, field, order):
         if not items:
             return []
@@ -289,6 +326,16 @@ def summarize(quotes, estimate, comparison_note=None, assumptions_name=None):
         year_labels = ', '.join(q['label'] for q in lowest_year)
         comparison = (f'Lowest verified unit price — {unit_labels}. Lowest verified year-one cost — '
                       f'{year_labels} at {lowest_year[0]["year_one"]}.')
+    if display and display['spend_winners']:
+        by_winner = {}
+        for year, labels in display['spend_winners'].items():
+            by_winner.setdefault(labels, []).append(str(year))
+        for labels, years in by_winner.items():
+            name = ' and '.join(labels)
+            years_text = ', '.join(years[:-1]) + ' and ' + years[-1] if len(years) > 1 else years[0]
+            period = 'years' if len(years) > 1 else 'year'
+            verb = 'is' if len(labels) == 1 else 'tie for'
+            comparison += f' {name} {verb} lowest for {period} {years_text}.'
     flags = []
     for q in quotes:
         if not q['readable']:
