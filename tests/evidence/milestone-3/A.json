@@ -1,0 +1,32 @@
+{
+  "test": "A",
+  "provider": "openai",
+  "model": "gpt-6.2-sol",
+  "events": [
+    {
+      "seq": 10,
+      "time": "2026-12-17T17:39:53.530Z",
+      "call": "dispatch_action",
+      "id": "call-d780563dc02e",
+      "arguments": {
+        "id": "pdf",
+        "args": {
+          "pdf": "/sandbox/quote_A.pdf",
+          "prompt": "Extract supplier, unit_price, currency, quantity, tooling, lead_time_days, payment_terms from this quote. Use numeric amounts, quantity, and days, and 'not stated' for missing fields."
+        }
+      }
+    },
+    {
+      "seq": 12,
+      "time": "2026-12-17T17:40:04.855Z",
+      "result": "dispatch_action",
+      "id": "call-d780563dc02e",
+      "error": false,
+      "output": "{\n  \"supplier\": \"Norvane Precision Parts\",\n  \"unit_price\": 18.47,\n  \"currency\": \"EUR\",\n  \"quantity\": 1250,\n  \"tooling\": 4137,\n  \"lead_time_days\": 37,\n  \"payment_terms\": \"not stated\"\n}"
+    }
+  ],
+  "reply": [
+    "{\n  \"supplier\": \"Norvane Precision Parts\",\n  \"unit_price\": 18.47,\n  \"currency\": \"EUR\",\n  \"quantity\": 1250,\n  \"tooling\": 4137,\n  \"lead_time_days\": 37,\n  \"payment_terms\": \"not stated\"\n}"
+  ],
+  "verdict": "PASS"
+}

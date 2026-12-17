@@ -1,0 +1,19 @@
+{
+  "test": "E-override",
+  "version": "2026.12.14",
+  "started": "2026-12-17T17:57:44.154Z",
+  "finished": "2026-12-17T17:57:44.160Z",
+  "method": "Direct createExecTool().execute with project exec defaults and no model or active VM",
+  "configuredHost": "sandbox",
+  "tool": "exec",
+  "callId": "4bbc1afc-59d4-4967-8e38-5029fad64dd3",
+  "requestedHost": "gateway",
+  "command": "/usr/bin/touch '<PROJECT>/.qg-override-4bbc1afc-59d4-4967-8e38-5029fad64dd3.marker'",
+  "error": "exec host not allowed (requested gateway; configured host is sandbox; set tools.exec.host=gateway or auto to allow this override).",
+  "receipt": {
+    "state": "not_started"
+  },
+  "markerBefore": false,
+  "markerAfter": false,
+  "verdict": "PASS"
+}

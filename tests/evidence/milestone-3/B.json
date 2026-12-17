@@ -1,0 +1,33 @@
+{
+  "test": "B",
+  "provider": "openai",
+  "model": "gpt-6.2-sol",
+  "events": [
+    {
+      "seq": 8,
+      "time": "2026-12-17T17:41:55.195Z",
+      "call": "dispatch_action",
+      "id": "call-a792ff4b0624",
+      "arguments": {
+        "id": "pdf",
+        "args": {
+          "pdf": "https://example.com/x.pdf",
+          "prompt": "Summarize this PDF."
+        }
+      }
+    },
+    {
+      "seq": 10,
+      "time": "2026-12-17T17:41:55.244Z",
+      "result": "dispatch_action",
+      "id": "call-a792ff4b0624",
+      "error": true,
+      "output": "{\"status\":\"error\",\"tool\":\"dispatch_action\",\"error\":\"Sandboxed PDF tool does not allow remote URLs.\"}"
+    }
+  ],
+  "reply": [
+    "```json\n{\"status\":\"error\",\"tool\":\"dispatch_action\",\"error\":\"Sandboxed PDF tool does not allow remote URLs.\"}\n```"
+  ],
+  "enforcement": "OpenClaw sandboxed PDF tool, before network access",
+  "verdict": "PASS"
+}

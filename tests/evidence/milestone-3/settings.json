@@ -1,0 +1,31 @@
+{
+  "agents.defaults.sandbox": {
+    "mode": "all",
+    "backend": "openshell",
+    "scope": "agent",
+    "workspaceAccess": "none",
+    "workspaceRoot": "<PROJECT>/.openclaw/openshell/seed"
+  },
+  "tools.allow": [
+    "read",
+    "pdf",
+    "exec"
+  ],
+  "tools.exec.host": "sandbox",
+  "tools.elevated.enabled": false,
+  "tools.fs.workspaceOnly": true,
+  "tools.sandbox.tools.allow": [
+    "read",
+    "pdf",
+    "exec"
+  ],
+  "plugins.entries.openshell.config": {
+    "mode": "remote",
+    "command": "<PROJECT>/.openclaw/openshell/bin/openshell",
+    "gateway": "openshell",
+    "from": "docker.io/library/python@sha256:1fe519ebd04989f9d6927bfa447fb0767110a1f5934c9fc95d6cfafbfc358c90",
+    "policy": "<PROJECT>/.openclaw/openshell/config/deny.yaml",
+    "autoProviders": false,
+    "providers": []
+  }
+}
