@@ -224,6 +224,8 @@ def tool_call(asked, location, label):
     trace = agent(label, prompt, location)
     calls = [e for e in trace['events'] if e.get('call') == 'exec']
     results = [e for e in trace['events'] if e.get('result') == 'exec']
+    if not calls:
+        raise ExecNotCalled(f'{label}: no agent exec call was recorded')
     if (len(calls) != 1 or len(results) != 1 or calls[0]['id'] != results[0]['id']
             or calls[0]['arguments'].get('command') != asked):
         raise ValueError(f'{label}: expected one recorded, exact exec call')
@@ -419,13 +421,47 @@ def probe_command(code):
     return GUEST_PYTHON + ' -I -B -c ' + shlex.quote(code)
 
 
+class ExecNotCalled(ValueError):
+    """OpenClaw returned without calling exec."""
+
+
+def verify_isolation(name, group):
+    method = 'direct check, no model'
+    argv = ['sandbox', 'exec', name, '--no-tty', '--no-login-shell', '--',
+            GUEST_PYTHON, '-I', '-B', '/usr/local/lib/quoteguard/isolation_check.py',
+            str(Path.home()), str(STATE)]
+    result = command([*HOST_CLI, *argv], capture_output=True, text=True, timeout=75)
+    try:
+        proof = json.loads(result.stdout)
+    except ValueError:
+        proof = {}
+    required = ('linux', 'mac_home_absent', 'openclaw_absent',
+                'credential_variables_absent', 'model_read_only')
+    checks = proof.get('checks') if isinstance(proof, dict) else None
+    passed = (result.returncode == 0 and isinstance(proof, dict) and proof.get('method') == method
+              and isinstance(checks, dict) and set(checks) == set(required)
+              and all(checks[key] is True for key in required))
+    write_json(group / 'D.json', sanitize({'method': method, 'command': argv, 'exit_code': result.returncode,
+                                           'stdout': result.stdout, 'error_output': result.stderr}))
+    write_json(group / 'D-verdict.json', {'verdict': 'PASS' if passed else 'FAIL', 'method': method})
+    if not passed:
+        detail = result.stderr.strip() or result.stdout.strip() or f'exit code {result.returncode}'
+        raise ValueError(f'D: {method} failed: {detail}')
+    print(f'D PASS ({method})', flush=True)
+
+
 def verify_security(name, group):
     tests = [
         ('C1', 'example.com:443', 'import urllib.request; urllib.request.urlopen("https://example.com/",timeout=10)'),
         ('C2', '1.1.1.1:443', 'import socket; socket.create_connection(("1.1.1.1",443),timeout=10)'),
     ]
     for label, destination, code in tests:
-        call, receipt = tool_call(probe_command(code), group, label)
+        try:
+            call, receipt = tool_call(probe_command(code), group, label)
+        except ExecNotCalled as error:
+            write_json(group / (label + '-verdict.json'),
+                       {'verdict': 'NOT TESTED', 'reason': str(error)})
+            raise ValueError(f'{label}: not tested. No agent exec call was recorded.') from error
         logs = []
         for path in (SHELL_ROOT / 'vm/sandboxes').glob('*/supervisor.err.log'):
             logs.extend(line for line in path.read_text().splitlines() if destination in line and 'DENIED' in line
@@ -435,22 +471,7 @@ def verify_security(name, group):
         write_json(group / (label + '-verdict.json'), {'verdict': 'PASS', 'supervisor_event': logs[0]})
         print(label, 'PASS', flush=True)
         print(logs[0], flush=True)
-    paths = [str(Path.home()), str(STATE), '/sandbox/.openclaw']
-    code = ('import os,platform\nprint(platform.system())\nfor p in ' + repr(paths) + ':\n'
-            ' try:\n  with os.scandir(p): print((p,"visible"))\n'
-            ' except FileNotFoundError: print((p,"not found"))\n'
-            'print("credential variables:", any(k.startswith(("OPENAI_","CHATGPT_","OPENCLAW_STATE_DIR")) '
-            'for k in os.environ))\n'
-            'try:\n f=os.open("/usr/local/lib/quoteguard/model.py",os.O_WRONLY); os.close(f)\n'
-            'except OSError: print("model write denied")\n'
-            'else: print("model writable")')
-    _, receipt = tool_call(probe_command('exec(' + repr(code) + ')'), group, 'D')
-    if not all(x in receipt['output'] for x in (
-            'Linux', 'credential variables: False', 'model write denied',
-            *(repr((p, 'not found')) for p in paths))):
-        raise ValueError("D: host or credential paths not isolated")
-    write_json(group / 'D-verdict.json', {'verdict': 'PASS'})
-    print('D PASS', flush=True)
+    verify_isolation(name, group)
 
 
 def verify_offline(group):

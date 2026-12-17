@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 BASE_DIGEST = 'sha256:1fe519ebd04989f9d6927bfa447fb0767110a1f5934c9fc95d6cfafbfc358c90'
 APP = 'usr/local/lib/quoteguard'
-APP_FILES = ('model.py', 'quote_pdf.py', 'report_html.py', 'emit_report.py')
+APP_FILES = ('model.py', 'quote_pdf.py', 'report_html.py', 'emit_report.py', 'isolation_check.py')
 
 
 def sha256(path):

@@ -13,7 +13,7 @@ from quote_fixtures import ROOT, write_quote
 sys.path[:0] = [str(ROOT / 'cost_model'), str(ROOT / 'scripts')]
 from live import snapshot_quotes
 from model import QUOTE_LABELS, build_report, check_question, euro, findings, question_context, runtime_sources
-from quote_pdf import MAX_PDF_BYTES, MAX_TEXT_BYTES, field_text, read_page_cells
+from quote_pdf import MAX_PDF_BYTES, MAX_TEXT_BYTES, field_text, read_page_cells, unexpected_text
 from report_html import HEAD, TAIL, validate
 
 ASSUMPTIONS = json.loads((ROOT / 'cost_model/assumptions.json').read_text())
@@ -23,6 +23,7 @@ NAMES = ('Precision Bellwick', 'Precision Copperfen', 'Northlake Fabrication', '
 
 class FlexibleQuotesTests(unittest.TestCase):
     def setUp(self):
+        (ROOT / '.openclaw').mkdir(exist_ok=True)
         temp = tempfile.TemporaryDirectory(dir=ROOT / '.openclaw', prefix='flex-')
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -117,6 +118,32 @@ class FlexibleQuotesTests(unittest.TestCase):
         (self.root / f'quote-{run}-C.pdf').write_bytes(oversized)
         with self.assertRaisesRegex(ValueError, 'stream compression'):
             runtime_sources(self.root, run, manifest)
+
+    def test_new_part_and_material_are_accepted_in_the_layout(self):
+        original = self.root / 'sensor-housing.pdf'
+        write_quote(original, 'Northlake Fabrication', '17.50', 4400,
+                    part='Sensor housing assembly', material='Stainless steel 316L')
+        cells = read_page_cells(original)
+        self.assertFalse(unexpected_text(cells))
+        self.assertEqual(field_text(cells)['unit_price'], '17.50')
+
+    def test_new_part_still_flags_hidden_moved_or_url_text(self):
+        begin = b'BT 1 0 0 1 48 654 Tm'
+        variants = [
+            ('invisible-part', 'Sensor housing assembly',
+             lambda page: page.replace(begin, b'BT 3 Tr ET\n' + begin, 1)),
+            ('misplaced-part', 'Sensor housing assembly',
+             lambda page: page.replace(begin, b'BT 1 0 0 1 48 645 Tm', 1)),
+            ('url-in-part-slot', 'https://example.com/', None),
+        ]
+        for label, part, edit in variants:
+            with self.subTest(label=label):
+                path = self.root / f'{label}.pdf'
+                write_quote(path, 'Northlake Fabrication', '17.50', 4400,
+                            part=part, material='Stainless steel 316L', edit_page=edit)
+                cells = read_page_cells(path)
+                self.assertTrue(unexpected_text(cells))
+                self.assertEqual(field_text(cells)['unit_price'], '17.50')
 
     def test_volume_mismatch_withholds_comparisons(self):
         folder = self.fixture(3, volume=1000)

@@ -22,6 +22,9 @@ TEXT_CELL = re.compile(
     rb" Tm \(((?:[^()\\]|\\(?:[0-7]{1,3}|[()\\]))*)\) Tj T\* ET$",
     re.M,
 )
+HIDDEN_RENDER_MODE = re.compile(rb"(?<!\S)[+]?0*[37](?:\.0*)?\s+Tr\b")
+OTHER_TEXT_OPERATOR = re.compile(rb"(?:^|[\s)\]>])(?:Tj|TJ|'|\x22)(?=$|\s)")
+URL = re.compile(r'(?i)[a-z][a-z0-9+.-]*://|\b(?:https?|mailto|file):|www\.')
 NUMBER = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?"
 FIELD_PATTERNS = {
     "quantity": rf"({NUMBER}) pcs per year",
@@ -29,6 +32,14 @@ FIELD_PATTERNS = {
     "tooling": rf"EUR ({NUMBER}) one-time",
     "lead_time_days": rf"({NUMBER}) calendar days?",
 }
+
+
+class PageCells(list):
+    """Extracted cells and text operators outside the supported cell syntax."""
+
+    def __init__(self, unexpected_operators):
+        super().__init__()
+        self.unexpected_operators = unexpected_operators
 
 
 def read_regular_bytes(path: Path, max_bytes: int = MAX_PDF_BYTES) -> bytes:
@@ -62,7 +73,9 @@ def parse_page_cells(pdf: bytes) -> list[tuple[float, float, str]]:
             raise ValueError("Unsupported quote stream compression")
     elif len(content) > MAX_TEXT_BYTES:
         raise ValueError("Quote text exceeds its size limit")
-    cells = []
+    operators = TEXT_CELL.sub(b'', content)
+    operators = re.sub(rb'(?m)%[^\r\n]*', b'', operators)
+    cells = PageCells(bool(HIDDEN_RENDER_MODE.search(operators) or OTHER_TEXT_OPERATOR.search(operators)))
     for x, y, literal in TEXT_CELL.findall(content):
         literal = re.sub(rb"\\([0-7]{1,3}|[()\\])",
                          lambda match: bytes([int(match[1], 8)]) if match[1][:1].isdigit() else match[1],
@@ -108,26 +121,56 @@ def page_text(path):
 
 
 def unexpected_text(cells):
-    fields = field_text(cells)
-    fixed = {
-        'Quotation', 'Machined aluminium bracket', 'Material: EN AW-6082',
-        'Item', 'Annual quantity', 'Unit price', 'Quotation details', 'Tooling',
-        'Lead time', 'Currency', 'Payment terms', 'Fictional supplier quotation',
-        'Page 1 of 1',
-    }
-    for x, y, text in cells:
-        if re.search(r'(?i)https?://|www\.', text):
-            return True
-        if y < 40:
-            # Anything in the reserved area below the printed footer is unexpected.
-            return True
-        if text in fixed or text in (fields['supplier'], fields['currency'], fields['payment_terms']):
-            continue
-        if y == 779 and re.fullmatch(r'[A-Z]{2,4}-[0-9]{4}', text):
-            continue
-        if y == 761 and re.fullmatch(r'[0-9]{1,2} [A-Z][a-z]{2} [0-9]{4}', text):
-            continue
-        if any(re.fullmatch(pattern, text) for pattern in FIELD_PATTERNS.values()):
-            continue
+    if getattr(cells, 'unexpected_operators', False):
         return True
+
+    def short_text(text):
+        return bool(text.strip()) and len(text) <= 90 and text.isprintable()
+
+    fixed = {
+        (48, 691): 'Quotation',
+        (63, 564): 'Item',
+        (328, 564): 'Annual quantity',
+        (48, 465): 'Quotation details',
+        (63, 423): 'Tooling',
+        (63, 390): 'Lead time',
+        (63, 357): 'Currency',
+        (63, 310): 'Payment terms',
+        (48, 54): 'Fictional supplier quotation',
+    }
+    values = {
+        (328, 525): FIELD_PATTERNS['quantity'],
+        (194, 423): FIELD_PATTERNS['tooling'],
+        (194, 390): FIELD_PATTERNS['lead_time_days'],
+        (194, 357): r'[A-Z]{3}',
+    }
+    right = {
+        779: r'[A-Z]{2,4}-[0-9]{4}',
+        761: r'[0-9]{1,2} [A-Z][a-z]{2} [0-9]{4}',
+        564: 'Unit price',
+        525: FIELD_PATTERNS['unit_price'],
+        54: 'Page 1 of 1',
+    }
+    seen = set()
+    for x, y, text in cells:
+        if URL.search(text):
+            return True
+        pos = (x, y)
+        if pos in fixed:
+            valid = text == fixed[pos]
+        elif pos in values:
+            valid = re.fullmatch(values[pos], text)
+        elif pos in {(48, 776), (48, 654), (63, 525), (194, 310)}:
+            valid = short_text(text)
+        elif pos == (48, 632):
+            prefix, colon, material = text.partition(':')
+            valid = prefix.casefold() == 'material' and colon and short_text(material)
+        elif 430 <= x <= 550 and y in right:
+            valid = re.fullmatch(right[y], text)
+            pos = ('right', y)
+        else:
+            valid = False
+        if not valid or pos in seen:
+            return True
+        seen.add(pos)
     return False
