@@ -1,0 +1,4 @@
+{
+  "verdict": "PASS",
+  "supervisor_event": "2026-12-17T20:28:20.170Z OCSF NET:OPEN [MED] DENIED /usr/local/bin/python3.13(440) -> example.com:443 [policy:- engine:opa] [reason:transparent_tcp_policy_denied]"
+}

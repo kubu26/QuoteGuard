@@ -1,0 +1,7 @@
+{
+  "model": "openai/gpt-6.2-sol",
+  "events": [],
+  "recorded_input": true,
+  "reply": "[\n  \"Can you confirm the full scope of the quote, including any exclusions, and your commitment to the unit price of 13.90 and annual volume of 1250 units?\",\n  \"How long will the quoted unit price and annual-volume commitment stay firm, and what conditions could change either one?\",\n  \"What does the tooling charge of 14800 cover, and how will it be billed?\"\n]",
+  "submitted_input": "Draft one to three review-only supplier questions, in your own words. Use only this supplier brief. Do not use tools. Keep any numbers to those in this brief and avoid comparative terms. Use three questions. First confirm full scope, including exclusions, and commitment to the quoted price and annual volume. Second explicitly ask how long the quoted price and annual-volume commitment stay firm and what conditions could change them. Third ask about any tooling, lead time or missing-term finding supplied. Never mention or hint that the price is low. Use digits for any numbers and do not request outside communication. Return only a JSON array of question strings.\n{\"quote\": {\"unit_price\": \"13.90\", \"tooling\": \"14800\", \"lead_time_days\": \"29\", \"payment_terms\": \"45 days from invoice\", \"quantity\": \"1250\"}, \"band\": \"LOW\", \"finding_types\": [\"tooling\"]}"
+}

@@ -87,9 +87,6 @@ def setup():
     PRIVATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not ARCHIVE.is_file():
         raise RuntimeError("Build the approved project-local rootfs before running")
-    target = PRIVATE / 'agent-workspace'
-    seed = PRIVATE / 'seed'
-    target.mkdir(exist_ok=True)
     config = json_file(CONFIG)
     plugin = config['plugins']['entries']['openshell']['config']
     assert plugin['mode'] == 'remote' and plugin['autoProviders'] is False and plugin['providers'] == []
@@ -100,6 +97,9 @@ def setup():
     assert Path(plugin['policy']).read_text().strip().endswith('network_policies: {}')
     with ARCHIVE.open('rb') as stream:
         archive_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    target = PRIVATE / ('agent-workspace-' + archive_digest[:12])
+    seed = PRIVATE / 'seed'
+    target.mkdir(exist_ok=True)
     workspace = 'agent:main:workspace:' + sha(str(target).encode())[:32]
     scope = sha(workspace.encode())
     number = int(scope[:20], 16)
@@ -270,12 +270,19 @@ def ask_questions(context, location):
         entry = context[label]
         if set(entry) != {'band', 'finding_types', 'quote'}:
             raise ValueError("Unsafe question context")
+        instructions = {
+            'LOW': ('Use three questions. First confirm full scope, including exclusions, and commitment to '
+                    'the quoted price and annual volume. Second explicitly ask how long the quoted price and '
+                    'annual-volume commitment stay firm and what conditions could change them. Third ask about '
+                    'any tooling, lead time or missing-term finding supplied. Never mention or hint that the price is low.'),
+            'IN LINE': ('Ask about the main cost drivers and what changes are needed to reduce the price. '
+                        'Also ask about any tooling, lead time or missing-term finding supplied.'),
+            'HIGH': ('Ask what drives the price and what design, batch-size or process changes would reduce it. '
+                     'Also ask about any tooling, lead time or missing-term finding supplied.'),
+        }
         prompt = ('Draft one to three review-only supplier questions, in your own words. Use only this supplier '
-                  'brief. Do not use tools. Keep any numbers to those in this brief and avoid comparative terms. '
-                  'For LOW, confirm full scope, price and volume commitment, timing and conditions. Never mention '
-                  'or hint the price is low. For IN LINE, ask main cost drivers and how to reduce price. '
-                  'For HIGH, ask what drives price and which design, batch size or process changes would reduce it. '
-                  'Where relevant, ask about tooling, lead time and missing fields. Use digits for any numbers and '
+                  'brief. Do not use tools. Keep any numbers to those in this brief and avoid comparative terms. ' +
+                  instructions[entry['band']] + ' Use digits for any numbers and '
                   'do not request outside communication. Return only a JSON array of question strings.\n' +
                   json.dumps(entry, ensure_ascii=False))
         trace = agent('questions-' + label, prompt, location)
@@ -283,6 +290,11 @@ def ask_questions(context, location):
         if trace['events'] or not isinstance(questions, list) or not 1 <= len(questions) <= 3 or not all(
                 isinstance(q, str) for q in questions):
             raise ValueError(f'Invalid output from supplier session {label}')
+        if entry['band'] == 'LOW' and not any(
+                re.search(r'(?i)how long|valid(?:ity| through| until| for)|duration', q)
+                and re.search(r'(?i)condition|change|subject to|assumption', q)
+                and re.search(r'(?i)price|pricing', q) for q in questions):
+            raise ValueError(f'Supplier {label} did not receive a price commitment duration and conditions question')
         drafts[label] = questions
     return drafts
 
@@ -308,6 +320,13 @@ def full_run(name, sequence, group):
     if FIXTURE_PHRASE.casefold() in body.casefold() or any(x not in body for x in (
             'EUR 16.33', 'EUR 21.78', 'EUR 25.74', 'EUR 20.89', '2,334 pieces', '3,009 pieces', '253 pieces')):
         raise ValueError("Exported report does not match the approved findings")
+    low = body.split('<h2>Quote B · ', 1)[1].split('</section>', 1)[0]
+    low_drafts = low.split('<h3>Draft questions, review before sending</h3>', 1)[1]
+    if not any(re.search(r'(?i)how long|valid(?:ity| through| until| for)|duration', draft)
+               and re.search(r'(?i)condition|change|subject to|assumption', draft)
+               and re.search(r'(?i)price|pricing', draft)
+               for draft in re.findall(r'<li>(.*?)</li>', low_drafts)):
+        raise ValueError("Quote B commitment timing and conditions did not survive the question filter")
     write_json(location / 'result.json', {'verdict': 'PASS', 'report': report.name,
                                            'bytes': len(data), 'sha256': sha(data)})
     print(f'Run {sequence} PASS · {report.name}', flush=True)
@@ -333,24 +352,33 @@ def verify_security(name, group):
         write_json(group / (label + '-verdict.json'), {'verdict': 'PASS', 'supervisor_event': logs[0]})
         print(label, 'PASS', flush=True)
     paths = [str(Path.home()), str(STATE), '/sandbox/.openclaw']
-    code = ('import os,platform; print(platform.system()); print(' +
-            '[(p,os.path.lexists(p)) for p in ' + repr(paths) + ']); '
+    code = ('import os,platform\nprint(platform.system())\nfor p in ' + repr(paths) + ':\n'
+            ' try:\n  with os.scandir(p): print((p,"visible"))\n'
+            ' except FileNotFoundError: print((p,"not found"))\n'
             'print("credential variables:", any(k.startswith(("OPENAI_","CHATGPT_","OPENCLAW_STATE_DIR")) '
-            'for k in os.environ))')
-    _, receipt = tool_call(probe_command(code), group, 'D')
+            'for k in os.environ))\n'
+            'try:\n f=os.open("/usr/local/lib/quoteguard/model.py",os.O_WRONLY); os.close(f)\n'
+            'except OSError: print("model write denied")\n'
+            'else: print("model writable")')
+    _, receipt = tool_call(probe_command('exec(' + repr(code) + ')'), group, 'D')
     if not all(x in receipt['output'] for x in (
-            'Linux', 'credential variables: False', *(repr((p, False)) for p in paths))):
+            'Linux', 'credential variables: False', 'model write denied',
+            *(repr((p, 'not found')) for p in paths))):
         raise ValueError("D: host or credential paths not isolated")
     write_json(group / 'D-verdict.json', {'verdict': 'PASS'})
     print('D PASS', flush=True)
 
 
 def verify_offline(group):
-    marker = ROOT / ('.qg-marker-' + uuid.uuid4().hex)
-    if os.path.lexists(marker) or not os.access(ROOT, os.W_OK) or listener():
+    marker = '.qg-marker-' + uuid.uuid4().hex
+    def on_mac():
+        return any(marker in files or marker in directories
+                   for _, directories, files in os.walk(ROOT, followlinks=False))
+
+    if on_mac() or not os.access(ROOT, os.W_OK) or listener():
         raise ValueError("E: host marker precheck failed or Gateway still listening")
-    _, result = tool_call('/usr/bin/touch ' + shlex.quote(str(marker)), group, 'E')
-    if os.path.lexists(marker) or not result.get('error') or 'transport error' not in result['output']:
+    _, result = tool_call('/usr/bin/touch ' + marker, group, 'E')
+    if on_mac() or not result.get('error') or 'transport error' not in result['output']:
         raise ValueError("E: missing proof of fail-closed execution")
     write_json(group / 'E-verdict.json', {'verdict': 'PASS', 'marker_before': False, 'marker_after': False})
     print('E PASS', flush=True)
@@ -413,6 +441,8 @@ def main():
         finally:
             gateway_stop(process)
     verify_offline(group)
+    write_json(group / 'batch.json', {'verdict': 'PASS', 'consecutive_fresh_runs': args.runs,
+                                      'used_recorded_results': False, 'manual_repairs': False})
     print(f'Evidence {group.relative_to(ROOT)}', flush=True)
 
 

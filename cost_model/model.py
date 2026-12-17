@@ -248,7 +248,8 @@ def check_question(draft, quote, result):
                 return 'blocked'
     if quote['band'] == 'LOW' and LOW_HINT.search(clean):
         return 'blocked'
-    if SPELLING.search(re.sub(r'\bone time\b', '', clean)):
+    spelled = re.sub(r'\b(?:one time|either one)\b', '', clean)
+    if SPELLING.search(spelled):
         return 'blocked'
     permitted = set()
     for field in QUESTION_FIELDS:

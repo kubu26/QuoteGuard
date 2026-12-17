@@ -38,6 +38,8 @@ rootfs staging and keeps host bind mounts disabled. OpenShell 0.1.12
 revalidates persisted driver configuration when starting a VM, so this
 rootfs-based sandbox also uses that setting when resuming. The guest
 network policy stays deny-all.
+[VM admission check](https://github.com/NVIDIA/OpenShell/blob/v0.1.12/crates/openshell-driver-vm/src/driver.rs#L1594-L1615)
+and [restart revalidation](https://github.com/NVIDIA/OpenShell/blob/v0.1.12/crates/openshell-driver-vm/src/driver.rs#L2486-L2495).
 
 ## Local checks
 

@@ -100,6 +100,16 @@ class Milestone4Tests(unittest.TestCase):
         self.assertNotIn(literal.encode(), data)
         self.assertIn(b'&lt;b&gt;drawing&lt;/b&gt;', data)
 
+    def test_number_guard_distinguishes_quantity_and_pronoun(self):
+        phrase = ('How long will the quoted unit price and annual volume commitment '
+                  'remain firm, and what conditions could change either one?')
+        supplied = {'A': ['Which process change would reduce the unit price?'],
+                    'B': [phrase, 'Could you supply one piece at the quoted unit price?'],
+                    'C': ['What drives the unit price?']}
+        report = build_report(CLAIMS, supplied, QUOTES, ASSUMPTIONS, 'ignored').decode()
+        self.assertIn(phrase, report)
+        self.assertEqual(report.count('<li>blocked</li>'), 1)
+
     def test_host_refuses_active_or_unexpected_markup(self):
         for markup in ['<script>alert(1)</script>', '<p onclick="alert(1)">Hi</p>',
                        '<a href="https://example.com/">same</a>', '<img src="x">',

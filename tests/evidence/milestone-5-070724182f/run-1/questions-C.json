@@ -1,0 +1,7 @@
+{
+  "model": "openai/gpt-6.2-sol",
+  "events": [],
+  "recorded_input": true,
+  "reply": "[\n  \"What drives the unit price of 17.35 at a quantity of 1250, and what changes would reduce it?\",\n  \"What does the tooling charge of 4420 cover?\",\n  \"What factors account for the 49-day lead time, and what event starts it?\"\n]",
+  "submitted_input": "Draft one to three review-only supplier questions, in your own words. Use only this supplier brief. Do not use tools. Keep any numbers to those in this brief and avoid comparative terms. Ask about the main cost drivers and what changes are needed to reduce the price. Also ask about any tooling, lead time or missing-term finding supplied. Use digits for any numbers and do not request outside communication. Return only a JSON array of question strings.\n{\"quote\": {\"unit_price\": \"17.35\", \"tooling\": \"4420\", \"lead_time_days\": \"49\", \"payment_terms\": \"30 days from invoice\", \"quantity\": \"1250\"}, \"band\": \"IN LINE\", \"finding_types\": [\"lead time\"]}"
+}
