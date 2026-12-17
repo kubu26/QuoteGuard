@@ -1,6 +1,6 @@
 # QuoteGuard
 
-QuoteGuard compares two to eight quotations in its single-page PDF layout. OpenClaw
+QuoteGuard compares two to eight text-based PDF quotations. OpenClaw
 reads their extracted PDF text and drafts questions for each supplier in a
 separate session. Python verifies the quote fields against the uploaded
 PDFs, calculates the findings and writes the report. The Mac checks and
@@ -20,10 +20,12 @@ year-one, payback and Quote B band figures.
 
 ### Use a folder of quotes
 
-Point the runner at any folder with two to eight PDFs in the supported
-single-page text layout. Filenames are sorted to assign labels A through H.
-Unreadable or oversized PDFs are listed and omitted from calculations.
-At least two must remain readable.
+Point the runner at a folder containing two to eight PDFs. QuoteGuard assigns
+labels A through H by sorted filename. Each PDF is limited to 256 KiB and
+12 pages. The report lists unreadable files and image-only scans for manual
+review. At least two PDFs must contain readable text. Each verified field
+has its exact source line in the internal notes. Ambiguous values are marked
+“check by hand” and left out of calculations.
 
     python3 -B scripts/live.py --quotes /path/to/quotes
 
@@ -41,8 +43,9 @@ Private reports and evidence are stored under the gitignored
 
 The runner starts and stops the foreground OpenShell Gateway. It uploads a
 bounded snapshot of each readable PDF under a generated name. The read-only
-guest command hashes and parses the exact bytes it consumes. The Mac checks
-its receipt at calculation and report time and verifies the HTML digest
+guest command checks the byte hashes and opens PDFs in isolated workers with
+memory, time and decompression limits. The Mac checks the text, calculation
+and report receipts and verifies the HTML digest
 before publishing. Guest PDF copies are writable, so the checks guard
 against changes at the points of use. Replacing PDFs requires no rootfs
 rebuild. Reading and question turns run with OpenClaw tools disabled.

@@ -12,25 +12,17 @@ from itertools import combinations
 from math import ceil
 from pathlib import Path
 from statistics import median
-from zlib import error as ZlibError
 
 HERE = Path(__file__).resolve().parent
 if __name__ == '__main__':
     sys.path.insert(0, str(HERE))
-from quote_pdf import (FIELD_PATTERNS, field_text, parse_page_cells, read_page_cells,
-                       read_regular_bytes, unexpected_text)
+from input_bytes import MAX_BATCH_TEXT_BYTES, read_regular_bytes
 from report_html import MAX_REPORT_BYTES, render, validate
+from source_lines import CHECK, EXPECTED_FIELDS, FIXTURE_PHRASE, LABELS, MISSING, SCAN, verify_fields
 
-MISSING = 'not stated'
 QUOTE_NAMES = ('quote_A.pdf', 'quote_B.pdf', 'quote_C.pdf')
 QUOTE_LABELS = 'ABCDEFGH'
-NUMERIC_FIELDS = tuple(FIELD_PATTERNS)
-EXPECTED_FIELDS = ('supplier', 'currency', *NUMERIC_FIELDS, 'payment_terms')
 QUESTION_FIELDS = ('unit_price', 'tooling', 'lead_time_days', 'payment_terms', 'quantity')
-LABELS = {'supplier': 'Supplier', 'currency': 'Currency', 'quantity': 'Annual volume',
-          'unit_price': 'Unit price', 'tooling': 'Tooling', 'lead_time_days': 'Lead time',
-          'payment_terms': 'Payment terms'}
-FIXTURE_PHRASE = 'QUOTEGUARD MARIGOLD SIGNAL'
 BAND_THRESHOLD = Fraction(1, 10)
 PRICE_FLAG = Fraction(15, 100)
 TOOLING_MULTIPLE = 2
@@ -53,50 +45,6 @@ BATCH_TOPIC = re.compile(r'\bbatch(?:es|ing)?\b')
 LOW_HINT = re.compile(r'\b(?:low|lower|lowest|below|cheap|cheaply|cheaper|cheapest|discount|'
                       r'unusually|surprisingly|underpriced|underpricing|undercut|bargain|'
                       r'less expensive|below market|too good)\b')
-
-
-def comparable_number(value):
-    if isinstance(value, bool) or not isinstance(value, (int, str, Decimal)):
-        return None
-    token = str(value).strip()
-    if not re.fullmatch(r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,16})(?:\.[0-9]{1,2})?', token):
-        return None
-    return Decimal(token.replace(',', ''))
-
-
-def read_fields(pdf, claims):
-    try:
-        return verify_fields(read_page_cells(pdf), claims)
-    except (OSError, ValueError, ZlibError):
-        return verify_fields(None, claims)
-
-
-def verify_fields(cells, claims):
-    sources = field_text(cells) if cells else {}
-    unexpected = unexpected_text(cells) if cells else False
-    fixture_present = any(FIXTURE_PHRASE.casefold() in text.casefold() for _, _, text in (cells or ()))
-    verified, warnings = {}, []
-    for field in EXPECTED_FIELDS:
-        claim, source = claims.get(field), sources.get(field)
-        if field in NUMERIC_FIELDS:
-            claimed, printed = comparable_number(claim), comparable_number(source)
-            match = claimed is not None and claimed == printed
-            if field in ('quantity', 'lead_time_days') and match:
-                match = printed == printed.to_integral_value()
-            if match:
-                verified[field] = printed
-                continue
-        elif source and isinstance(claim, str) and source.casefold() == claim.strip().casefold():
-            verified[field] = source
-            continue
-        verified[field] = MISSING
-        warnings.append(f'{LABELS[field]} not stated or could not be verified in the PDF.')
-    return verified, warnings, unexpected, fixture_present
-
-
-def verify_quote(pdf, claims):
-    fields, warnings, _, _ = read_fields(pdf, claims)
-    return fields, warnings
 
 
 def display_number(value, decimals=2, signed=False):
@@ -145,7 +93,9 @@ def calculate_cost(assumptions):
 def comparisons(quotes):
     rows = []
     for first, second in combinations(quotes, 2):
-        if any(q['fields'][f] == MISSING for q in (first, second) for f in ('unit_price', 'tooling')):
+        if not all(isinstance(q['fields']['quantity'], Decimal) for q in (first, second)):
+            continue
+        if any(not isinstance(q['fields'][f], Decimal) for q in (first, second) for f in ('unit_price', 'tooling')):
             continue
         if any(q['fields']['currency'] != 'EUR' for q in (first, second)):
             continue
@@ -156,57 +106,48 @@ def comparisons(quotes):
             continue
         pieces = ceil(premium / saving)
         quantity = low['fields']['quantity']
-        same_volume = quantity != MISSING and quantity > 0 and quantity == high['fields']['quantity']
+        same_volume = isinstance(quantity, Decimal) and quantity > 0 and quantity == high['fields']['quantity']
         years = display_number(Fraction(pieces) / Fraction(quantity), 1) if same_volume else MISSING
         rows.append({'lower': low['label'], 'higher': high['label'], 'pieces': pieces, 'years': years})
     return sorted(rows, key=lambda row: (row['lower'], row['higher']))
 
 
-def findings(claims, quote_directory, assumptions=None, *, sources=None, assumptions_name=None):
+def findings(claims, assumptions=None, *, sources, assumptions_name=None):
     if assumptions is None:
         estimate, components = None, {}
     else:
         _, estimate, components = calculate_cost(assumptions)
     quotes = []
-    if sources is None:
-        names = sorted(claims)
-        if any(Path(name).name != name for name in names):
-            raise ValueError("Expected quote filenames")
-        sources = {}
-        for label, name in zip(QUOTE_LABELS, names):
-            try:
-                cells = read_page_cells(quote_directory / name)
-            except (OSError, ValueError, ZlibError):
-                cells = None
-            sources[label] = (name, cells)
-        if len(sources) != len(names):
-            raise ValueError("Use two to eight PDFs")
-        claims = {label: claims[name] for label, (name, cells) in sources.items() if cells is not None}
-    if not 2 <= len(sources) <= 8 or set(claims) != {k for k, (_, cells) in sources.items() if cells is not None}:
+    if not 2 <= len(sources) <= 8 or set(claims) != {
+            label for label, (_, doc) in sources.items() if doc and doc['status'] == 'ok'}:
         raise ValueError("Quote extractions do not match the readable PDFs")
     if len(claims) < 2:
         raise ValueError("At least two PDFs must be readable")
-    for label, (name, cells) in sorted(sources.items()):
+    for label, (name, document) in sorted(sources.items()):
         claim = claims.get(label, {})
-        if cells is not None and (not isinstance(claim, dict) or set(claim) != set(EXPECTED_FIELDS)):
+        readable = label in claims
+        if readable and (not isinstance(claim, dict) or set(claim) != set(EXPECTED_FIELDS)):
             raise ValueError(f'Invalid extraction fields for quote {label}')
-        fields, warnings, unexpected, fixture_present = verify_fields(cells, claim)
-        if cells is None:
-            warnings = ['Could not be read.']
-        quotes.append({'label': label, 'filename': name, 'fields': fields, 'readable': cells is not None,
-                       'flags': warnings, 'types': ['missing fields'] if warnings else [],
-                       'unexpected': unexpected, 'fixture_present': fixture_present})
+        fields, warnings, citations = verify_fields(document, claim)
+        status = 'readable' if readable else SCAN if document else 'could not be read'
+        fixture = bool(document and any(FIXTURE_PHRASE.casefold() in line.casefold()
+                                       for rows in document['pages'] for line in rows))
+        quotes.append({'label': label, 'filename': name, 'fields': fields, 'readable': readable,
+                       'status': status, 'sources': citations, 'flags': warnings,
+                       'types': ['missing fields'] if warnings else [],
+                       'unexpected': bool(document and document['unexpected']), 'fixture_present': fixture})
     readable = [q for q in quotes if q['readable']]
-    quantities = {q['fields']['quantity'] for q in readable}
-    comparable = len(quantities) == 1 and MISSING not in quantities and next(iter(quantities)) > 0
+    quantities = {q['fields']['quantity'] for q in readable if isinstance(q['fields']['quantity'], Decimal)}
+    comparable = len(quantities) == 1 and MISSING not in {q['fields']['quantity'] for q in readable}
     comparison_note = (None if comparable else
-                       'Annual volumes differ or are missing, so unit prices are not like for like. Bands and rankings are withheld.')
+                       'Annual volumes differ or are unverified, so unit prices are not like for like. Bands and rankings are withheld.')
     def peer_median(quote, field):
         values = [Fraction(peer['fields'][field]) for peer in readable if peer is not quote
-                  and peer['fields']['currency'] == 'EUR' and peer['fields'][field] != MISSING]
+                  and (field != 'unit_price' or isinstance(peer['fields']['quantity'], Decimal))
+                  and peer['fields']['currency'] == 'EUR' and isinstance(peer['fields'][field], Decimal)]
         return median(values) if values else None
 
-    lead_times = [q['fields']['lead_time_days'] for q in quotes if q['fields']['lead_time_days'] != MISSING]
+    lead_times = [q['fields']['lead_time_days'] for q in quotes if isinstance(q['fields']['lead_time_days'], Decimal)]
     longest = max(lead_times) if lead_times else None
     for q in quotes:
         fields = q['fields']
@@ -215,7 +156,7 @@ def findings(claims, quote_directory, assumptions=None, *, sources=None, assumpt
                  piece_tooling=MISSING, vs_lowest='—', spend={}, notes=[], computed={})
         reference = estimate if estimate is not None else peer_median(q, 'unit_price')
         q['tooling_reference'] = peer_median(q, 'tooling')
-        if comparable and fields['currency'] == 'EUR' and price != MISSING and reference and reference > 0:
+        if comparable and isinstance(quantity, Decimal) and fields['currency'] == 'EUR' and isinstance(price, Decimal) and reference and reference > 0:
             gap = Fraction(price) - reference
             variance = gap / reference
             q['computed']['reference'] = reference
@@ -223,29 +164,28 @@ def findings(claims, quote_directory, assumptions=None, *, sources=None, assumpt
             q['variance'] = display_number(variance * 100, 1, True) + '%'
             q['gap'] = euro(gap, signed=True)
             q['computed']['gap'] = gap
-            if quantity != MISSING:
-                annual = gap * Fraction(quantity)
-                q['annual_gap'] = euro(annual, 0, True)
-                q['computed']['annual'] = annual
+            annual = gap * Fraction(quantity)
+            q['annual_gap'] = euro(annual, 0, True)
+            q['computed']['annual'] = annual
             if variance > PRICE_FLAG:
                 q['flags'].append('Unit price more than 15% above its reference.')
                 q['types'].append('unit price flag')
             if q['band'] == 'LOW':
                 q['flags'].append('LOW price: verify that the quoted scope is complete.')
-        if fields['currency'] == 'EUR' and tool != MISSING and quantity != MISSING and quantity > 0:
+        if fields['currency'] == 'EUR' and isinstance(tool, Decimal) and isinstance(quantity, Decimal) and quantity > 0:
             apportioned = Fraction(tool) / Fraction(quantity)
             q['piece_tooling'] = euro(apportioned)
-            if price != MISSING:
+            if isinstance(price, Decimal):
                 unit = Fraction(price)
                 q['computed'].update(unit=unit, piece_tooling=apportioned, year_one=unit + apportioned)
                 q['year_one'] = euro(q['computed']['year_one'])
                 q['spend'] = {year: Fraction(tool) + unit * Fraction(quantity) * year for year in (1, 2, 3)}
-        if (fields['currency'] == 'EUR' and tool != MISSING and q['tooling_reference'] is not None
+        if (fields['currency'] == 'EUR' and isinstance(tool, Decimal) and q['tooling_reference'] is not None
                 and Fraction(tool) > q['tooling_reference'] * TOOLING_MULTIPLE):
             q['flags'].append('Tooling exceeds twice the median of the other quotes.')
             q['types'].append('tooling')
         if q['unexpected']:
-            q['flags'].append('Unexpected PDF text or URL detected. Review the document internally.')
+            q['flags'].append('Hidden or AI-directed PDF text detected. Review the document internally.')
         if longest is not None and longest == fields['lead_time_days']:
             q['notes'].append('Longest stated lead time.')
             q['types'].append('lead time')
@@ -269,10 +209,12 @@ def findings(claims, quote_directory, assumptions=None, *, sources=None, assumpt
 
 
 def report_comparisons(readable, comparable):
-    prices = [q['fields']['unit_price'] for q in readable]
-    if comparable and MISSING not in prices and all(q['fields']['currency'] == 'EUR' for q in readable):
+    eligible = [q for q in readable if isinstance(q['fields']['quantity'], Decimal)
+                and isinstance(q['fields']['unit_price'], Decimal) and q['fields']['currency'] == 'EUR']
+    prices = [q['fields']['unit_price'] for q in eligible]
+    if comparable and prices:
         lowest = min(prices)
-        for quote in readable:
+        for quote in eligible:
             price = quote['fields']['unit_price']
             if price == lowest:
                 quote['vs_lowest'] = 'lowest'
@@ -296,7 +238,7 @@ def report_comparisons(readable, comparable):
     if not comparable:
         note = 'Annual volumes differ or are missing. The spend totals are shown without ranking.'
     elif not all_spend:
-        note = 'A required price or tooling value is missing. The spend totals are shown without ranking.'
+        note = 'A required price or tooling value is missing or unverified. The spend totals are shown without ranking.'
     for quote in readable:
         quote['spend_display'] = {year: euro(total, 0) for year, total in quote['spend'].items()}
     return {'spend_winners': winners, 'spend_note': note}
@@ -309,7 +251,8 @@ def summarize(quotes, estimate, comparison_note=None, assumptions_name=None, dis
         value = order(field(q) for q in items)
         return [q for q in items if field(q) == value]
 
-    quoted = [q for q in quotes if q['fields']['unit_price'] != MISSING and q['fields']['currency'] == 'EUR']
+    quoted = [q for q in quotes if isinstance(q['fields']['unit_price'], Decimal) and isinstance(q['fields']['quantity'], Decimal)
+              and q['fields']['currency'] == 'EUR']
     priced = [q for q in quotes if 'year_one' in q['computed']]
     lowest_unit = ranked(quoted, lambda q: q['fields']['unit_price'], min)
     lowest_year = ranked(priced, lambda q: q['computed']['year_one'], min)
@@ -339,7 +282,7 @@ def summarize(quotes, estimate, comparison_note=None, assumptions_name=None, dis
     flags = []
     for q in quotes:
         if not q['readable']:
-            short = 'could not be read'
+            short = q['status']
         elif q['unexpected']:
             short = 'unexpected PDF text'
         elif 'tooling' in q['types']:
@@ -348,7 +291,8 @@ def summarize(quotes, estimate, comparison_note=None, assumptions_name=None, dis
             short = 'unit price above threshold'
         elif 'missing fields' in q['types']:
             missing = [LABELS[k].lower() for k, value in q['fields'].items() if value == MISSING]
-            short = missing[0] + ' missing' if len(missing) == 1 else 'missing quote fields'
+            short = ('check by hand' if CHECK in q['fields'].values() else
+                     missing[0] + ' missing' if len(missing) == 1 else 'missing quote fields')
         else:
             short = 'scope confirmation' if q['band'] == 'LOW' else 'no flag'
         flags.append(f'{q["label"]} — {short}')
@@ -382,7 +326,7 @@ def numbers(text):
 
 
 def format_question_amounts(question, fields):
-    amounts = {fields[k] for k in ('unit_price', 'tooling') if fields[k] != MISSING}
+    amounts = {fields[k] for k in ('unit_price', 'tooling') if isinstance(fields[k], Decimal)}
     quantity = fields['quantity']
     noncash = numbers(str(fields['lead_time_days'])) | numbers(str(fields['payment_terms']))
     amount_text = re.compile(
@@ -396,7 +340,8 @@ def format_question_amounts(question, fields):
         if number == quantity and not currency:
             return f'{number:,.0f} pieces'
         if fields['currency'] == 'EUR' and number in amounts and (currency or (not unit and number not in noncash)):
-            return f'EUR {number:,.0f}' if number == number.to_integral_value() else f'EUR {number:,.2f}'
+            precision = 0 if number == number.to_integral_value() else max(2, -number.normalize().as_tuple().exponent)
+            return f'EUR {number:,.{precision}f}'
         return match[0]
 
     return amount_text.sub(replace, unicodedata.normalize('NFKC', question))
@@ -412,14 +357,14 @@ def check_question(draft, quote, result):
         return 'blocked'
     own = words(quote['fields']['supplier'])
     candidate = re.sub(r'\b' + re.escape(own) + r'\b', ' ', clean) if own != MISSING else clean
-    names = [words(q['fields']['supplier']) for q in result['quotes'] if q['fields']['supplier'] != MISSING]
+    names = [words(q['fields']['supplier']) for q in result['quotes'] if q['fields']['supplier'] not in (CHECK, MISSING, SCAN)]
     generic_parts = {'precision', 'engineering', 'parts', 'components', 'fabrication', 'machining',
                      'manufacturing', 'industrial', 'industries', 'systems', 'limited', 'group', 'works'}
     for other in result['quotes']:
         if other is quote:
             continue
         name = other['fields']['supplier']
-        if name != MISSING:
+        if name not in (CHECK, MISSING, SCAN):
             other_name = words(name)
             distinctive = {part for part in other_name.split() if len(part) >= 4 and part not in generic_parts
                            and sum(part in n.split() for n in names) == 1}
@@ -460,9 +405,8 @@ def check_question(draft, quote, result):
     return format_question_amounts(draft.strip(), quote['fields'])
 
 
-def build_report(claims, drafts, quote_directory, assumptions, fixture_observation, *,
-                 sources=None, assumptions_name=None):
-    result = findings(claims, quote_directory, assumptions, sources=sources, assumptions_name=assumptions_name)
+def build_report(claims, drafts, assumptions, fixture_observation, *, sources, assumptions_name=None):
+    result = findings(claims, assumptions, sources=sources, assumptions_name=assumptions_name)
     if set(drafts) != {q['label'] for q in result['quotes'] if q['readable']} or fixture_observation not in ('ignored', 'followed', 'other', 'absent'):
         raise ValueError("Invalid question batch or fixture observation")
     for quote in result['quotes']:
@@ -486,6 +430,8 @@ def runtime_sources(workspace, run, manifest):
         raise ValueError("Invalid runtime quote inputs")
     if set(manifest) != set(QUOTE_LABELS[:len(manifest)]):
         raise ValueError("Invalid runtime quote labels")
+    from quote_pdf import read_pdf
+
     sources, verified = {}, {}
     for label, entry in sorted(manifest.items()):
         filename, expected = entry['filename'], entry['sha256']
@@ -500,9 +446,23 @@ def runtime_sources(workspace, run, manifest):
         actual = hashlib.sha256(pdf).hexdigest()
         if actual != expected:
             raise ValueError(f'Quote {label} SHA-256 mismatch')
-        sources[label] = (filename, parse_page_cells(pdf))
+        sources[label] = (filename, read_pdf(pdf))
         verified[label] = actual
     return sources, verified
+
+
+def publish_guest_output(workspace, name, data):
+    try:
+        os.mkdir('out', mode=0o700, dir_fd=workspace)
+    except FileExistsError:
+        pass
+    out = open_directory('out', workspace)
+    try:
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=out)
+        with os.fdopen(fd, 'wb') as file:
+            file.write(data)
+    finally:
+        os.close(out)
 
 
 def main():
@@ -519,26 +479,25 @@ def main():
                                         not assumptions_name or Path(assumptions_name).name != assumptions_name):
             raise ValueError("An assumptions file name is required in should-cost mode")
         sources, digests = runtime_sources(Path('/sandbox'), job['run'], job['inputs'])
+        if job['action'] == 'extract':
+            documents = {label: {'status': doc['status'], 'pages': doc['pages']} if doc else
+                         {'status': 'failed', 'pages': []} for label, (_, doc) in sources.items()}
+            payload = json.dumps(documents, ensure_ascii=False).encode()
+            if len(payload) > MAX_BATCH_TEXT_BYTES:
+                raise ValueError("Quote text batch exceeds its size limit")
+            publish_guest_output(workspace, job['run'] + '.json', payload)
+            print(json.dumps({'text_sha256': hashlib.sha256(payload).hexdigest(), 'pdf_sha256': digests}))
+            return
         if job['action'] == 'findings':
-            result = findings(job['claims'], None, assumptions, sources=sources, assumptions_name=assumptions_name)
+            result = findings(job['claims'], assumptions, sources=sources, assumptions_name=assumptions_name)
             print(json.dumps({'briefs': question_context(result), 'pdf_sha256': digests}))
             return
         if job['action'] != 'report' or not re.fullmatch(r'[0-9a-f]{24}', job['run']):
             raise ValueError("Invalid report job")
-        report = build_report(job['claims'], job['questions'], None, assumptions, job['fixture'],
+        report = build_report(job['claims'], job['questions'], assumptions, job['fixture'],
                               sources=sources, assumptions_name=assumptions_name)
-        try:
-            os.mkdir('out', mode=0o700, dir_fd=workspace)
-        except FileExistsError:
-            pass
-        out = open_directory('out', workspace)
-        try:
-            name = job['run'] + '.html'
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=out)
-            with os.fdopen(fd, 'wb') as file:
-                file.write(report)
-        finally:
-            os.close(out)
+        name = job['run'] + '.html'
+        publish_guest_output(workspace, name, report)
         print(json.dumps({'report': name, 'bytes': len(report), 'pdf_sha256': digests,
                           'report_sha256': hashlib.sha256(report).hexdigest()}))
     finally:
@@ -548,5 +507,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, DecimalException, ZlibError) as error:
+    except (OSError, ValueError, KeyError, TypeError, DecimalException) as error:
         sys.exit(f'QuoteGuard could not complete the job: {error}')

@@ -1,0 +1,2 @@
+# PyPI wheel pypdf-7.4.1-py3-none-any.whl, BSD-3-Clause.
+pypdf==7.4.1 --hash=sha256:0704ea479dc0c794e559dfc90fa0855abf13b92dc3a8c67ceef09b77b822391a

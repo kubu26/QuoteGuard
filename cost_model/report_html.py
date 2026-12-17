@@ -3,6 +3,8 @@
 import re
 from html import escape
 
+from source_lines import LABELS
+
 MAX_REPORT_BYTES = 256 * 1024
 BAR_WIDTHS = frozenset(f'w{width}' for width in range(101))
 BAR_CSS = ''.join(f'div span.w{width}{{width:{width}%}}' for width in range(101))
@@ -62,7 +64,7 @@ def render(result, fixture_observation):
         return '<tr>' + ''.join(cells) + '</tr>'
 
     def price(value):
-        return 'not stated' if value == 'not stated' else f'EUR {value:,.2f}'
+        return value if isinstance(value, str) else f'EUR {value:,.2f}'
 
     estimates, quotes = result['components'], result['quotes']
     reference_title = 'Vs should-cost' if result['estimate'] is not None else 'Vs other quotes’ median'
@@ -74,9 +76,9 @@ def render(result, fixture_observation):
     for quote in quotes:
         f = quote['fields']
         filename = ''.join(char if ord(char) >= 32 else f'\\x{ord(char):02x}' for char in quote['filename'])
-        supplier = f['supplier'] if f['supplier'] != 'not stated' else filename
+        supplier = f['supplier'] if f['supplier'] not in ('not stated', 'check by hand', 'scan, check by hand') else filename
         if not quote['readable']:
-            parts.append(row('td', [f'{quote["label"]} · {supplier}', *(['—'] * 8), 'Could not be read']))
+            parts.append(row('td', [f'{quote["label"]} · {supplier}', *(['—'] * 8), quote['status'].capitalize()]))
             continue
         parts.append(row('td', [f'{quote["label"]} · {supplier}', price(f['unit_price']),
                                 quote['vs_lowest'], quote['variance'], quote['band'], price(f['tooling']), quote['year_one'],
@@ -114,6 +116,8 @@ def render(result, fixture_observation):
                       item('Unit price gap per year', quote['annual_gap']),
                       item('Year-one tooling per piece', quote['piece_tooling'])])
         parts.extend(f'<li>{escape(note)}</li>' for note in quote['flags'] + quote['notes'])
+        for field, (page, line) in quote['sources'].items():
+            parts.append(item(f'{LABELS[field]} source, page {page}', line))
         if not quote['flags']:
             parts.append('<li>No review flags</li>')
         if quote['fixture_present']:

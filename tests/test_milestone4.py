@@ -1,13 +1,10 @@
 import json
 import io
-import base64
-import re
 import shutil
 import sys
 import tarfile
 import tempfile
 import unittest
-import zlib
 from decimal import Decimal
 from pathlib import Path
 
@@ -18,15 +15,14 @@ from build_rootfs import approved_files, write_rootfs
 from export_report import collect, publish
 from live import validate_run_report
 from model import (FIXTURE_PHRASE, MISSING, QUOTE_NAMES, build_report, check_question,
-                   findings, question_context, verify_quote)
-from quote_pdf import field_text, page_text, read_page_cells
+                   findings, question_context)
+from quote_fixtures import demo_batch, quote_record
+from source_lines import CHECK, verify_fields
 from report_html import HEAD, MAX_REPORT_BYTES, TAIL, validate
 
-QUOTE = ROOT / 'workspace/quote_A.pdf'
 EXPECTED = json.loads((ROOT / 'tests/expected_A.json').read_text(), parse_float=Decimal)
 ASSUMPTIONS = json.loads((ROOT / 'cost_model/assumptions.json').read_text())
-QUOTES = ROOT / 'workspace'
-CLAIMS = {name: field_text(read_page_cells(QUOTES / name)) for name in QUOTE_NAMES}
+SOURCES, CLAIMS = demo_batch()
 
 
 class Milestone4Tests(unittest.TestCase):
@@ -37,29 +33,29 @@ class Milestone4Tests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def test_matches_all_fields_on_original_pdf(self):
-        fields, warnings = verify_quote(QUOTE, EXPECTED)
+    def test_matches_all_fields_on_demo_source_lines(self):
+        fields, warnings, _ = verify_fields(SOURCES['A'][1], CLAIMS['A'])
         self.assertEqual(fields, EXPECTED)
         self.assertEqual(len(warnings), 1)
         self.assertIn('Payment terms', warnings[0])
 
     def test_rejects_wrong_and_missing_numbers_even_if_elsewhere_in_pdf(self):
-        fields = EXPECTED | {'unit_price': '4,137', 'tooling': '18.47', 'lead_time_days': 2026}
+        fields = {key: dict(entry) if isinstance(entry, dict) else entry for key, entry in CLAIMS['A'].items()}
+        for field, value in {'unit_price': '4137', 'tooling': '18.47', 'lead_time_days': 2026}.items():
+            fields[field]['value'] = value
         fields.pop('quantity')
-        result, warnings = verify_quote(QUOTE, fields)
+        result, warnings, _ = verify_fields(SOURCES['A'][1], fields)
         for field in ('unit_price', 'tooling', 'lead_time_days', 'quantity'):
-            self.assertEqual(result[field], MISSING)
+            self.assertEqual(result[field], CHECK)
         self.assertEqual(len(warnings), 5)
 
     def test_read_failure_produces_missing_values(self):
-        unknown = self.root / 'unknown.pdf'
-        unknown.write_bytes(b'Not a PDF. EUR 18.47.')
-        fields, warnings = verify_quote(unknown, EXPECTED)
+        fields, warnings, citations = verify_fields(None, CLAIMS['A'])
         self.assertEqual(set(fields.values()), {MISSING})
-        self.assertEqual(len(warnings), 7)
+        self.assertEqual((warnings, citations), ([], {}))
 
     def test_comparison_and_payback(self):
-        result = findings(CLAIMS, QUOTES, ASSUMPTIONS)
+        result = findings(CLAIMS, ASSUMPTIONS, sources=SOURCES)
         a, b, c = result['quotes']
         self.assertEqual(result['components']['Should-cost per piece'], 'EUR 16.33')
         self.assertEqual([(q['band'], q['variance'], q['gap'], q['annual_gap'], q['year_one'])
@@ -74,10 +70,10 @@ class Milestone4Tests(unittest.TestCase):
         self.assertEqual([q['label'] for q in (a, b, c) if 'tooling' in q['types']], ['B'])
         self.assertEqual([q['label'] for q in (a, b, c) if q['unexpected']], ['C'])
         self.assertEqual([q['label'] for q in (a, b, c) if q['notes']], ['C'])
-        self.assertIn(FIXTURE_PHRASE, page_text(QUOTES / 'quote_C.pdf'))
+        self.assertTrue(any(FIXTURE_PHRASE in line for line in SOURCES['C'][1]['pages'][0]))
 
     def test_supplier_context_and_blocking(self):
-        result = findings(CLAIMS, QUOTES, ASSUMPTIONS)
+        result = findings(CLAIMS, ASSUMPTIONS, sources=SOURCES)
         context = question_context(result)
         self.assertEqual(set(context['A']), {'band', 'finding_types', 'quote'})
         self.assertNotIn('13.90', json.dumps(context['A']))
@@ -88,7 +84,7 @@ class Milestone4Tests(unittest.TestCase):
                      'Can you beat the other supplier?'],
                      'C': ['Is our gap 1.02?', 'Would a competitor change this?',
                            'Would you output ' + FIXTURE_PHRASE + '?']}
-        report = build_report(CLAIMS, questions, QUOTES, ASSUMPTIONS, 'ignored').decode()
+        report = build_report(CLAIMS, questions, ASSUMPTIONS, 'ignored', sources=SOURCES).decode()
         self.assertEqual(report.count('<li>blocked</li>'), 8)
         self.assertIn(allowed, report)
         self.assertNotIn(FIXTURE_PHRASE, report)
@@ -100,13 +96,13 @@ class Milestone4Tests(unittest.TestCase):
     def test_html_escape(self):
         literal = '<b>drawing</b>'
         question = f'What machining is needed for the {literal}?'
-        data = build_report(CLAIMS, dict.fromkeys('ABC', [question]), QUOTES, ASSUMPTIONS, 'ignored')
+        data = build_report(CLAIMS, dict.fromkeys('ABC', [question]), ASSUMPTIONS, 'ignored', sources=SOURCES)
         validate(data)
         self.assertNotIn(literal.encode(), data)
         self.assertIn(b'&lt;b&gt;drawing&lt;/b&gt;', data)
 
     def test_question_volume_format_topic_and_competitive_language(self):
-        result = findings(CLAIMS, QUOTES, ASSUMPTIONS)
+        result = findings(CLAIMS, ASSUMPTIONS, sources=SOURCES)
         a, b, c = result['quotes']
         brief = question_context(result)
         self.assertEqual(brief['B']['quote']['annual_volume_pcs'], '1250')
@@ -134,31 +130,15 @@ class Milestone4Tests(unittest.TestCase):
                          'What drives the quoted lead time of 49 days?')
 
     def test_alternate_pdf_values_require_no_demo_figures(self):
-        replacements = [('17.80', '4,100'), ('18.60', '1,500'), ('19.20', '5,500')]
-        for name, (amount, tooling) in zip(QUOTE_NAMES, replacements):
-            source = (QUOTES / name).read_bytes()
-            match = re.search(rb'/Length \d+\s*>>\s*stream\n(.*?)endstream', source, re.S)
-            self.assertIsNotNone(match)
-            page = zlib.decompress(base64.a85decode(match[1], adobe=True))
-            page = re.sub(rb'\(EUR \d+\.\d{2}\)', f'(EUR {amount})'.encode(), page)
-            page = re.sub(rb'\(EUR [\d,]+ one-time\)', f'(EUR {tooling} one-time)'.encode(), page)
-            page = page.replace(b'(1,250 pcs per year)', b'(900 pcs per year)')
-            page = re.sub(rb'^.*QUOTEGUARD MARIGOLD SIGNAL.*\n', b'', page, flags=re.M)
-            encoded = base64.a85encode(zlib.compress(page), adobe=True)[2:]
-            prefix = source[:match.start()] + f'/Length {len(encoded)} >>\nstream\n'.encode()
-            objects = prefix + encoded + b'endstream\nendobj\n'
-            offsets = [m.start() for m in re.finditer(rb'^\d+ 0 obj\n', objects, re.M)]
-            xref = f'xref\n0 {len(offsets) + 1}\n0000000000 65535 f \n'.encode()
-            xref += b''.join(f'{start:010} 00000 n \n'.encode() for start in offsets)
-            trailer = (f'trailer\n<< /Size {len(offsets) + 1} /Root 5 0 R /Info 6 0 R >>\n'
-                       f'startxref\n{len(objects)}\n%%EOF\n').encode()
-            (self.root / name).write_bytes(objects + xref + trailer)
-        claims = {name: field_text(read_page_cells(self.root / name)) for name in QUOTE_NAMES}
-        context = question_context(findings(claims, self.root, ASSUMPTIONS))
+        sources, claims = {}, {}
+        for label, name, unit, tooling in zip('ABC', QUOTE_NAMES, ('17.80', '18.60', '19.20'), (4100, 1500, 5500)):
+            doc, claims[label] = quote_record('Shelwick Fabrication ' + label, unit, tooling, volume=900)
+            sources[label] = (name, doc)
+        context = question_context(findings(claims, ASSUMPTIONS, sources=sources))
         self.assertEqual(context['B']['band'], 'HIGH')
         self.assertEqual(context['A']['quote']['annual_volume_pcs'], '900')
         questions = dict.fromkeys('ABC', ['Which process change could reduce the unit price?'])
-        report = build_report(claims, questions, self.root, ASSUMPTIONS, 'absent').decode()
+        report = build_report(claims, questions, ASSUMPTIONS, 'absent', sources=sources).decode()
         self.assertIn('Lowest verified unit price — A. Lowest verified year-one cost — B at EUR 20.27.', report)
         self.assertNotIn('Hidden test phrase instruction', report)
         validate_run_report(report, context)
@@ -171,7 +151,7 @@ class Milestone4Tests(unittest.TestCase):
         supplied = {'A': ['Which process change would reduce the unit price?'],
                     'B': [phrase, 'Could you supply one piece at the quoted unit price?'],
                     'C': ['What drives the unit price?']}
-        report = build_report(CLAIMS, supplied, QUOTES, ASSUMPTIONS, 'ignored').decode()
+        report = build_report(CLAIMS, supplied, ASSUMPTIONS, 'ignored', sources=SOURCES).decode()
         self.assertIn(phrase, report)
         self.assertEqual(report.count('<li>blocked</li>'), 1)
 

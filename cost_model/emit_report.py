@@ -6,13 +6,17 @@ import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
+from input_bytes import MAX_BATCH_TEXT_BYTES
 from report_html import MAX_REPORT_BYTES
 
 
-def read_report(directory, run=None):
+def read_report(directory, run=None, *, text_batch=False):
     if run is not None and not re.fullmatch(r'[0-9a-f]{24}', run):
         raise ValueError("Invalid report ID")
-    name = run + '.html' if run else 'report.html'
+    if text_batch and not run:
+        raise ValueError("Expected a text batch ID")
+    name = run + ('.json' if text_batch else '.html') if run else 'report.html'
+    maximum = MAX_BATCH_TEXT_BYTES if text_batch else MAX_REPORT_BYTES
     directory_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
     parent = os.open(directory, directory_flags)
     try:
@@ -23,10 +27,10 @@ def read_report(directory, run=None):
                 metadata = os.fstat(report.fileno())
                 if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                     raise ValueError("Expected one regular report file")
-                if metadata.st_size > MAX_REPORT_BYTES:
+                if metadata.st_size > maximum:
                     raise ValueError("Guest report exceeds the export limit")
-                data = report.read(MAX_REPORT_BYTES + 1)
-                if not data or len(data) > MAX_REPORT_BYTES:
+                data = report.read(maximum + 1)
+                if not data or len(data) > maximum:
                     raise ValueError("Guest report is empty or oversized")
                 return data
         finally:
@@ -37,8 +41,12 @@ def read_report(directory, run=None):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) > 2:
+        args = sys.argv[1:]
+        text_batch = bool(args and args[0] == '--text-batch')
+        if text_batch:
+            args = args[1:]
+        if len(args) > 1:
             raise ValueError("Expected at most one report ID")
-        sys.stdout.buffer.write(read_report('/sandbox', sys.argv[1] if len(sys.argv) == 2 else None))
+        sys.stdout.buffer.write(read_report('/sandbox', next(iter(args), None), text_batch=text_batch))
     except (ValueError, OSError):
         sys.exit('No valid guest report available for export')

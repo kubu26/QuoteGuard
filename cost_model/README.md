@@ -7,14 +7,21 @@ labeled conservative.
 The model flags a unit price only when its unrounded variance is above 15%.
 One-time tooling is shown separately, including the year-one cost per piece.
 
-The Mac runner stages a JSON job with the extracted fields from OpenClaw
-keyed by generated quote labels. Each entry has the seven keys from
-[the extraction fixture](../tests/expected_A.json). A report job also carries
-separately drafted questions. The verifier reads a bounded copy of each
-uploaded PDF, checks the Mac's SHA-256, and parses those exact bytes. It supports the
-project's single-page text layout, using column and row positions to match a
-number to its field. Unsupported layouts and unmatched numeric values
-produce warnings.
+The Mac runner only reads bounded PDF bytes, hashes them and uploads them.
+The fixed OpenClaw exec command checks each SHA-256 and launches a fresh
+guest worker per PDF. Each worker has a 384 MiB hard address-space limit, a
+six-second timeout, a 12-page limit and bounded stream decoding. The image
+uses pypdf 7.4.1 (BSD-3-Clause, with no required dependencies) from the
+[hash-pinned wheel](pdf-requirements.txt). The build checks the wheel hash
+and packages the Python files read-only without a system install.
+
+OpenClaw receives the extracted pages as untrusted text with tools disabled.
+Each field claim must cite an exact page and visible source line. Python
+verifies the amount, field context, per-piece basis and applicable price
+tier. Hidden and AI-directed text is retained for reading evidence and
+excluded from source verification. Scans without text require manual review.
+A PDF that exceeds the worker limits is shown as “could not be read”.
+At least two readable quotes are required.
 
 OpenClaw writes one to three questions per supplier from its own verified
 terms, band and finding types. Python blocks comparison language, private
@@ -22,7 +29,7 @@ calculation values, unsupported amounts and the test phrase.
 
 ## Local tests
 
-    python3 -B -m unittest discover -s tests -p 'test_milestone4.py' -v
+    python3 -B -m unittest discover -s tests -v
 
 ## Build and run after assumption approval
 

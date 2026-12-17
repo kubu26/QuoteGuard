@@ -18,7 +18,7 @@ from report_html import MAX_REPORT_BYTES, validate
 TIMEOUT_SECONDS = 30
 
 
-def collect(command):
+def collect(command, maximum=MAX_REPORT_BYTES):
     deadline = time.monotonic() + TIMEOUT_SECONDS
     with subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
@@ -30,11 +30,11 @@ def collect(command):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0 or not selector.select(remaining):
                         raise ValueError("Report export timed out")
-                    chunk = os.read(child.stdout.fileno(), min(16384, MAX_REPORT_BYTES + 1 - len(data)))
+                    chunk = os.read(child.stdout.fileno(), min(16384, maximum + 1 - len(data)))
                     if not chunk:
                         break
                     data.extend(chunk)
-                    if len(data) > MAX_REPORT_BYTES:
+                    if len(data) > maximum:
                         raise ValueError("Report exceeds the Mac export limit")
             if child.wait(timeout=max(0, deadline - time.monotonic())) != 0:
                 raise ValueError("OpenShell could not read the fixed guest report")

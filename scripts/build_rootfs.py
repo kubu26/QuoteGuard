@@ -7,13 +7,16 @@ import json
 import re
 import sys
 import tarfile
+import zipfile
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_DIGEST = 'sha256:1fe519ebd04989f9d6927bfa447fb0767110a1f5934c9fc95d6cfafbfc358c90'
 APP = 'usr/local/lib/quoteguard'
-APP_FILES = ('model.py', 'quote_pdf.py', 'report_html.py', 'emit_report.py', 'isolation_check.py')
+APP_FILES = ('model.py', 'quote_pdf.py', 'report_html.py', 'emit_report.py', 'isolation_check.py',
+             'input_bytes.py', 'pdf_worker.py', 'source_lines.py')
+WHEEL = 'pypdf-7.4.1-py3-none-any.whl'
 
 
 def sha256(path):
@@ -104,7 +107,9 @@ def write_rootfs(output, layers, files):
                     target.addfile(entry)
             for entry in hardlinks:
                 target.addfile(entry)
-            for name in (APP,):
+            directories = {APP} | {str(parent) for name in files for parent in PurePosixPath(APP, name).parents
+                                   if parent.is_relative_to(APP)}
+            for name in sorted(directories):
                 entry = tarfile.TarInfo(name)
                 entry.type, entry.mode = tarfile.DIRTYPE, 0o555
                 target.addfile(entry)
@@ -119,6 +124,18 @@ def approved_files(project):
     return {name: (model / name).read_bytes() for name in APP_FILES}
 
 
+def pinned_pdf_library(project):
+    wheel = project / '.openclaw/vendor' / WHEEL
+    lock = (project / 'cost_model/pdf-requirements.txt').read_text()
+    pinned = re.search(r'^pypdf==7\.4\.1 --hash=sha256:([0-9a-f]{64})$', lock, re.M)
+    if pinned is None or sha256(wheel) != pinned[1]:
+        raise ValueError("pypdf wheel does not match the pinned SHA-256")
+    with zipfile.ZipFile(wheel) as archive:
+        return {'vendor/' + member_path(item.filename): archive.read(item)
+                for item in archive.infolist() if not item.is_dir()}
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('oci_layout', type=Path, help='Local OCI blob directory for the pinned image')
@@ -127,7 +144,7 @@ def main():
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / '.openclaw') or output.suffix != '.tar':
         parser.error("Choose a new .tar file under QuoteGuard/.openclaw")
-    files = approved_files(ROOT)
+    files = approved_files(ROOT) | pinned_pdf_library(ROOT)
     layers = image_layers(args.oci_layout)
     with output.open('xb') as stream:
         try:
