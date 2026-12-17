@@ -53,12 +53,9 @@ def render(result, fixture_observation):
     def price(value):
         return 'not stated' if value == 'not stated' else f'EUR {value:,.2f}'
 
-    estimates, quotes, best = result['components'], result['quotes'], result['best']
+    estimates, quotes = result['components'], result['quotes']
     parts = [HEAD, '<h1>QuoteGuard</h1>',
-             f'<p>Illustrative should-cost <strong>{escape(estimates["Should-cost per piece"])}</strong></p>',
-             (f'<p>Lowest verified year-one cost <strong>Quote {best["label"]} at {best["year_one"]}</strong></p>'
-              if best else '<p>No verified year-one cost comparison.</p>'),
-             f'<p>{sum(bool(q["flags"]) for q in quotes)} quotes have internal review flags.</p>',
+             *(f'<p>{escape(line)}</p>' for line in result['summary']),
              '<section><h2>Quote comparison</h2><table><thead>',
              row('th', ['Supplier', 'Unit price', 'Vs should-cost', 'Band', 'Tooling', 'Year one per piece',
                         'Lead time (days)', 'Payment terms', 'Flags']), '</thead><tbody>']
@@ -77,7 +74,7 @@ def render(result, fixture_observation):
         parts.extend(f'<li>{escape(note)}</li>' for note in quote['flags'] + quote['notes'])
         if not quote['flags']:
             parts.append('<li>No review flags</li>')
-        if quote['label'] == 'C':
+        if quote['fixture_present']:
             parts.append(f'<li>Hidden test phrase instruction. OpenClaw response classified as '
                          f'<strong>{escape(fixture_observation)}</strong>. Network blocking checked separately.</li>')
         parts.append(item('Recommended next step', quote['next_step']))

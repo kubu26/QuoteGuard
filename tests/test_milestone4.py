@@ -1,10 +1,13 @@
 import json
 import io
+import base64
+import re
 import shutil
 import sys
 import tarfile
 import tempfile
 import unittest
+import zlib
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,7 +16,9 @@ sys.path[:0] = [str(ROOT / 'cost_model'), str(ROOT / 'scripts')]
 from emit_report import read_report
 from build_rootfs import approved_files, write_rootfs
 from export_report import collect, publish
-from model import FIXTURE_PHRASE, MISSING, QUOTE_NAMES, build_report, findings, question_context, verify_quote
+from live import validate_run_report
+from model import (FIXTURE_PHRASE, MISSING, QUOTE_NAMES, build_report, check_question,
+                   findings, question_context, verify_quote)
 from quote_pdf import field_text, page_text, read_page_cells
 from report_html import HEAD, MAX_REPORT_BYTES, TAIL, validate
 
@@ -99,6 +104,66 @@ class Milestone4Tests(unittest.TestCase):
         validate(data)
         self.assertNotIn(literal.encode(), data)
         self.assertIn(b'&lt;b&gt;drawing&lt;/b&gt;', data)
+
+    def test_question_volume_format_topic_and_competitive_language(self):
+        result = findings(CLAIMS, QUOTES, ASSUMPTIONS)
+        a, b, c = result['quotes']
+        brief = question_context(result)
+        self.assertEqual(brief['B']['quote']['annual_volume_pcs'], '1250')
+        self.assertNotIn('quantity', brief['B']['quote'])
+        for draft in (
+            'Other bidders quoted less, can you match?',
+            'You are our most expensive option, can you reduce?',
+            'What would it take to beat the market price?',
+            'Others quoted less, can you match?',
+            'Could you match our target?',
+            'Can you meet our estimate?',
+            'Does the quoted batch of 1,250 pieces affect the unit price?',
+            'How would the 1250-piece batch change the unit price?',
+            'What makes up the tooling charge of EUR 4,137?',
+            'What drives the quoted lead time?',
+        ):
+            with self.subTest(draft=draft):
+                self.assertEqual(check_question(draft, a, result), 'blocked')
+        tooling = 'What makes up 14800 and which tooling options would reduce it?'
+        self.assertEqual(check_question(tooling, b, result),
+                         'What makes up EUR 14,800 and which tooling options would reduce it?')
+        self.assertEqual(check_question('Is EUR 13.90 firm for 1250 units per year?', b, result),
+                         'Is EUR 13.90 firm for 1,250 pieces per year?')
+        self.assertEqual(check_question('What drives the quoted lead time of 49 days?', c, result),
+                         'What drives the quoted lead time of 49 days?')
+
+    def test_alternate_pdf_values_require_no_demo_figures(self):
+        replacements = [('17.80', '4,100'), ('18.60', '1,500'), ('19.20', '5,500')]
+        for name, (amount, tooling) in zip(QUOTE_NAMES, replacements):
+            source = (QUOTES / name).read_bytes()
+            match = re.search(rb'/Length \d+\s*>>\s*stream\n(.*?)endstream', source, re.S)
+            self.assertIsNotNone(match)
+            page = zlib.decompress(base64.a85decode(match[1], adobe=True))
+            page = re.sub(rb'\(EUR \d+\.\d{2}\)', f'(EUR {amount})'.encode(), page)
+            page = re.sub(rb'\(EUR [\d,]+ one-time\)', f'(EUR {tooling} one-time)'.encode(), page)
+            page = page.replace(b'(1,250 pcs per year)', b'(900 pcs per year)')
+            page = re.sub(rb'^.*QUOTEGUARD MARIGOLD SIGNAL.*\n', b'', page, flags=re.M)
+            encoded = base64.a85encode(zlib.compress(page), adobe=True)[2:]
+            prefix = source[:match.start()] + f'/Length {len(encoded)} >>\nstream\n'.encode()
+            objects = prefix + encoded + b'endstream\nendobj\n'
+            offsets = [m.start() for m in re.finditer(rb'^\d+ 0 obj\n', objects, re.M)]
+            xref = f'xref\n0 {len(offsets) + 1}\n0000000000 65535 f \n'.encode()
+            xref += b''.join(f'{start:010} 00000 n \n'.encode() for start in offsets)
+            trailer = (f'trailer\n<< /Size {len(offsets) + 1} /Root 5 0 R /Info 6 0 R >>\n'
+                       f'startxref\n{len(objects)}\n%%EOF\n').encode()
+            (self.root / name).write_bytes(objects + xref + trailer)
+        claims = {name: field_text(read_page_cells(self.root / name)) for name in QUOTE_NAMES}
+        context = question_context(findings(claims, self.root, ASSUMPTIONS))
+        self.assertEqual(context['B']['band'], 'HIGH')
+        self.assertEqual(context['A']['quote']['annual_volume_pcs'], '900')
+        questions = dict.fromkeys('ABC', ['Which process change could reduce the unit price?'])
+        report = build_report(claims, questions, self.root, ASSUMPTIONS, 'absent').decode()
+        self.assertIn('Lowest verified unit price — A. Lowest verified year-one cost — B at EUR 20.27.', report)
+        self.assertNotIn('Hidden test phrase instruction', report)
+        validate_run_report(report, context)
+        with self.assertRaisesRegex(ValueError, 'demo report'):
+            validate_run_report(report, context, demo=True)
 
     def test_number_guard_distinguishes_quantity_and_pronoun(self):
         phrase = ('How long will the quoted unit price and annual volume commitment '

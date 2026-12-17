@@ -13,7 +13,23 @@ installation and final rootfs already prepared, run this command from the
 project root. A single run is the default. Use the command below to collect
 three consecutive runs.
 
-    python3 -B scripts/live.py --runs 3
+    python3 -B scripts/live.py --runs 3 --demo
+
+Use `--demo` for the supplied quotes. It checks the fixed should-cost,
+year-one, payback and Quote B band figures.
+
+### Replace the input PDFs
+
+Use fictional PDFs in the same single-page text layout and keep the filenames
+`workspace/quote_A.pdf`, `workspace/quote_B.pdf` and `workspace/quote_C.pdf`.
+With the Gateway stopped, save or rename the previous rootfs tar and build a
+new one from the replacement PDFs using the verified local OCI blobs.
+
+    python3 -B scripts/build_rootfs.py .openclaw/openshell/m4/oci .openclaw/openshell/m5/quoteguard-rootfs.tar
+    python3 -B scripts/live.py --runs 1
+
+The runner verifies that the workspace copies match the PDFs baked into the
+archive and uses a new sandbox scope for the new archive digest.
 
 The runner starts and stops the foreground OpenShell Gateway. It stages
 structured JSON and checks that OpenClaw's own exec tool called the fixed

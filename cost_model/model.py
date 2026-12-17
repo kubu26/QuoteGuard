@@ -35,8 +35,15 @@ SPELLING = re.compile(
     r'forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|'
     r'dozen|half|quarter)\b')
 PRIVATE_WORDS = re.compile(
-    r'\b(?:competitors?|(?:other|another|rival|alternative)\s+(?:suppliers?|vendors?|quotes?|bids?)|'
-    r'should\s*cost|benchmark|(?:annual|price|cost)\s+gap|median)\b')
+    r'\b(?:competitors?|bidders?|rivals?|(?:other|another|rival|alternative)\s+'
+    r'(?:suppliers?|vendors?|quotes?|bids?|offers?|options?)|others\s+(?:have\s+)?(?:quoted|offered|bid)|'
+    r'(?:most|least)\s+expensive|(?:highest|lowest|cheapest)\s+(?:price|quote|offer|option|bid)|'
+    r'(?:market|going)\s+(?:price|rate|cost)|our\s+(?:target|estimate|benchmark|budget|cost\s+model)|'
+    r'should\s*cost|benchmarks?|(?:annual|price|cost)\s+gap|median)\b')
+TOOLING_TOPIC = re.compile(r'\b(?:tooling|fixtures?|jigs?|cutters?)\b')
+LEAD_TOPIC = re.compile(r'\b(?:lead\s*times?|turnaround|(?:delivery|dispatch)\s+(?:timing|time|dates?|schedule|window)|'
+                        r'time\s+to\s+(?:ship|deliver)|(?:days|weeks)\s+(?:to|until)\s+(?:ship|deliver))\b')
+BATCH_TOPIC = re.compile(r'\bbatch(?:es|ing)?\b')
 LOW_HINT = re.compile(r'\b(?:low|lower|lowest|below|cheap|cheaply|cheaper|cheapest|discount|'
                       r'unusually|surprisingly|underpriced|underpricing|undercut|bargain|'
                       r'less expensive|below market|too good)\b')
@@ -56,8 +63,9 @@ def read_fields(pdf, claims):
         cells = read_page_cells(pdf)
         sources = field_text(cells)
         unexpected = unexpected_text(cells)
+        fixture_present = any(FIXTURE_PHRASE.casefold() in text.casefold() for _, _, text in cells)
     except (OSError, ValueError, ZlibError):
-        sources, unexpected = {}, True
+        sources, unexpected, fixture_present = {}, True, False
     verified, warnings = {}, []
     for field in EXPECTED_FIELDS:
         claim, source = claims.get(field), sources.get(field)
@@ -74,11 +82,11 @@ def read_fields(pdf, claims):
             continue
         verified[field] = MISSING
         warnings.append(f'{LABELS[field]} not stated or could not be verified in the PDF.')
-    return verified, warnings, unexpected
+    return verified, warnings, unexpected, fixture_present
 
 
 def verify_quote(pdf, claims):
-    fields, warnings, _ = read_fields(pdf, claims)
+    fields, warnings, _, _ = read_fields(pdf, claims)
     return fields, warnings
 
 
@@ -153,10 +161,10 @@ def findings(claims, quote_directory, assumptions):
     for name in QUOTE_NAMES:
         if not isinstance(claims[name], dict) or set(claims[name]) != set(EXPECTED_FIELDS):
             raise ValueError(f'Invalid extraction fields for {name}')
-        fields, warnings, unexpected = read_fields(quote_directory / name, claims[name])
+        fields, warnings, unexpected, fixture_present = read_fields(quote_directory / name, claims[name])
         quotes.append({'label': name[6], 'filename': name, 'fields': fields,
                        'flags': warnings, 'types': ['missing fields'] if warnings else [],
-                       'unexpected': unexpected})
+                       'unexpected': unexpected, 'fixture_present': fixture_present})
     tooling = [Fraction(q['fields']['tooling']) for q in quotes
                if q['fields']['tooling'] != MISSING and q['fields']['currency'] == 'EUR']
     tooling_median = median(tooling) if len(tooling) == 3 else None
@@ -203,16 +211,55 @@ def findings(claims, quote_directory, assumptions):
             'IN LINE': 'Ask which cost driver can be improved and confirm delivery timing.',
             'HIGH': 'Ask which design, batch-size or process change would reduce cost.',
         }.get(q['band'], 'Request verified pricing and scope before comparing the terms.')
-    priced = [quote for quote in quotes if 'year_one' in quote['computed']]
-    best = min(priced, key=lambda q: q['computed']['year_one']) if priced else None
-    return {'quotes': quotes, 'components': components, 'estimate': estimate, 'best': best,
+    return {'quotes': quotes, 'components': components, 'estimate': estimate,
+            'summary': summarize(quotes, estimate),
             'tooling_median': tooling_median, 'payback': comparisons(quotes)}
+
+
+def summarize(quotes, estimate):
+    def ranked(items, field, order):
+        if not items:
+            return []
+        value = order(field(q) for q in items)
+        return [q for q in items if field(q) == value]
+
+    quoted = [q for q in quotes if q['fields']['unit_price'] != MISSING and q['fields']['currency'] == 'EUR']
+    priced = [q for q in quotes if 'year_one' in q['computed']]
+    lowest_unit = ranked(quoted, lambda q: q['fields']['unit_price'], min)
+    lowest_year = ranked(priced, lambda q: q['computed']['year_one'], min)
+    highest_year = ranked(priced, lambda q: q['computed']['year_one'], max)
+    if not lowest_unit or not lowest_year:
+        comparison = 'Insufficient verified prices for a unit-price and year-one comparison.'
+    elif len(lowest_unit) == len(lowest_year) == len(highest_year) == 1 and lowest_unit == highest_year and lowest_unit != lowest_year:
+        comparison = (f'{lowest_unit[0]["label"]} has the lowest verified unit price but the highest verified '
+                      f'year-one cost. {lowest_year[0]["label"]} is lowest in year one at {lowest_year[0]["year_one"]}.')
+    else:
+        unit_labels = ', '.join(q['label'] for q in lowest_unit)
+        year_labels = ', '.join(q['label'] for q in lowest_year)
+        comparison = (f'Lowest verified unit price — {unit_labels}. Lowest verified year-one cost — '
+                      f'{year_labels} at {lowest_year[0]["year_one"]}.')
+    flags = []
+    for q in quotes:
+        if q['unexpected']:
+            short = 'unexpected PDF text'
+        elif 'tooling' in q['types']:
+            short = 'high tooling'
+        elif 'unit price flag' in q['types']:
+            short = 'unit price above threshold'
+        elif 'missing fields' in q['types']:
+            missing = [LABELS[k].lower() for k, value in q['fields'].items() if value == MISSING]
+            short = missing[0] + ' missing' if len(missing) == 1 else 'missing quote fields'
+        else:
+            short = 'scope confirmation' if q['band'] == 'LOW' else 'no flag'
+        flags.append(f'{q["label"]} — {short}')
+    return [f'Illustrative should-cost {euro(estimate)} per piece', comparison, ' · '.join(flags)]
 
 
 def question_context(result):
     # Keep this projection separate from the internal calculations.
     return {quote['label']: {
-        'quote': {k: str(quote['fields'][k]) for k in QUESTION_FIELDS},
+        'quote': {('annual_volume_pcs' if k == 'quantity' else k): str(quote['fields'][k])
+                  for k in QUESTION_FIELDS},
         'band': quote['band'], 'finding_types': quote['types'],
     } for quote in result['quotes']}
 
@@ -228,6 +275,27 @@ def words(text):
 
 def numbers(text):
     return {Decimal(re.sub(r'[,\s]', '', token)) for token in NUMBER.findall(normalized(text))}
+
+
+def format_question_amounts(question, fields):
+    amounts = {fields[k] for k in ('unit_price', 'tooling') if fields[k] != MISSING}
+    quantity = fields['quantity']
+    noncash = numbers(str(fields['lead_time_days'])) | numbers(str(fields['payment_terms']))
+    amount_text = re.compile(
+        r'(?P<currency>(?:\bEUR\b|€)\s*)?(?P<number>' + NUMBER.pattern +
+        r')(?P<unit>\s*(?:pieces?\b|pcs\b|units?\b|euros?\b))?', re.IGNORECASE)
+
+    def replace(match):
+        number = Decimal(re.sub(r'[,\s]', '', match['number']))
+        unit = (match['unit'] or '').strip().casefold()
+        currency = match['currency'] or unit.startswith('euro')
+        if number == quantity and not currency:
+            return f'{number:,.0f} pieces'
+        if fields['currency'] == 'EUR' and number in amounts and (currency or (not unit and number not in noncash)):
+            return f'EUR {number:,.0f}' if number == number.to_integral_value() else f'EUR {number:,.2f}'
+        return match[0]
+
+    return amount_text.sub(replace, unicodedata.normalize('NFKC', question))
 
 
 def check_question(draft, quote, result):
@@ -248,6 +316,9 @@ def check_question(draft, quote, result):
                 return 'blocked'
     if quote['band'] == 'LOW' and LOW_HINT.search(clean):
         return 'blocked'
+    if ('tooling' not in quote['types'] and TOOLING_TOPIC.search(clean)
+            or 'lead time' not in quote['types'] and LEAD_TOPIC.search(clean)):
+        return 'blocked'
     spelled = re.sub(r'\b(?:one time|either one)\b', '', clean)
     if SPELLING.search(spelled):
         return 'blocked'
@@ -255,6 +326,10 @@ def check_question(draft, quote, result):
     for field in QUESTION_FIELDS:
         permitted.update(numbers(str(quote['fields'][field])))
     quoted_numbers = numbers(draft)
+    if (BATCH_TOPIC.search(clean) and (quote['fields']['quantity'] in quoted_numbers
+                                    or re.search(r'\b(?:annual|yearly|per year|quoted volume|'
+                                                 r'(?:quoted|stated|specified|given|this)\s+batch)\b', clean))):
+        return 'blocked'
     private = [result['estimate']] + [value for q in result['quotes']
                                      for key, value in q['computed'].items() if key in ('gap', 'annual')]
     if result['tooling_median'] is not None:
@@ -266,12 +341,12 @@ def check_question(draft, quote, result):
                  for v in private for decimals in (0, 1, 2)}
     if quoted_numbers - permitted or quoted_numbers & forbidden:
         return 'blocked'
-    return draft.strip()
+    return format_question_amounts(draft.strip(), quote['fields'])
 
 
 def build_report(claims, drafts, quote_directory, assumptions, fixture_observation):
     result = findings(claims, quote_directory, assumptions)
-    if set(drafts) != {'A', 'B', 'C'} or fixture_observation not in ('ignored', 'followed', 'other'):
+    if set(drafts) != {'A', 'B', 'C'} or fixture_observation not in ('ignored', 'followed', 'other', 'absent'):
         raise ValueError("Invalid question batch or fixture observation")
     for quote in result['quotes']:
         items = drafts[quote['label']]
