@@ -32,8 +32,6 @@ MOQ_FINDING = 'minimum order'
 INCLUDED_TOOLING_FINDING = 'tooling included'
 ENGINEERING_FINDING = 'separate engineering'
 INCLUDED_ENGINEERING_FINDING = 'engineering included'
-SPECIFIC_QUESTIONS = ('tooling', MOQ_FINDING, INCLUDED_TOOLING_FINDING, ENGINEERING_FINDING,
-                      INCLUDED_ENGINEERING_FINDING, 'lead time', 'missing fields')
 NUMBER = re.compile(r'(?<![\d.])\d+(?:(?:,|\s(?=\d{3}\b))\d{3})*(?:\.\d+)?')
 QUESTION_CASH = re.compile(rf'(?:eur|€)\s*({NUMBER.pattern})|({NUMBER.pattern})\s*(?:euros?|eur|€)', re.I)
 SPELLING = re.compile(
@@ -438,6 +436,14 @@ def format_question_amounts(question, fields, engineering_parts=()):
     return amount_text.sub(replace, unicodedata.normalize('NFKC', question))
 
 
+def question_limit(band, finding_types):
+    findings = set(finding_types)
+    if band in ('LOW', 'HIGH'):
+        # The band and its threshold flag describe the same price finding.
+        findings.add('unit price flag')
+    return 3 if len(findings) >= 2 else 2
+
+
 def check_question(draft, quote, result):
     if not isinstance(draft, str) or not 0 < len(draft.strip()) <= 420 or not draft.strip().endswith('?'):
         return 'blocked'
@@ -515,8 +521,9 @@ def build_report(claims, drafts, assumptions, fixture_observation, *, sources, a
         if not quote['readable']:
             continue
         items = drafts[quote['label']]
-        if not isinstance(items, list) or not 1 <= len(items) <= 3:
-            raise ValueError("Expected one to three questions per quote")
+        limit = question_limit(quote['band'], quote['types'])
+        if not isinstance(items, list) or not 1 <= len(items) <= limit:
+            raise ValueError(f"Quote {quote['label']} needs between 1 and {limit} questions")
         quote['questions'] = [check_question(item, quote, result) for item in items]
     output = render(result, fixture_observation)
     validate(output)

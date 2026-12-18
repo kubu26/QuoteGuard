@@ -28,8 +28,12 @@ is drained in 4 KiB chunks. The operator gets short failure codes in the
 gitignored `.openclaw/openshell/m5/diagnostics/` directory.
 At least two readable quotes are required.
 
-OpenClaw writes one or two questions per supplier from its own verified
-terms, band and finding types. Python blocks comparison language, private
+OpenClaw writes one or two questions per supplier, with up to three when
+two or more findings apply. LOW quotes start with full scope and the duration
+and conditions of firm price and volume. HIGH quotes ask which design or
+process change could reduce the unit price and what trade-off it brings.
+The question writer receives the supplier’s own verified terms, band and
+finding types. Python blocks comparison language, private
 calculation values, unsupported amounts and the test phrase.
 
 ## Local tests

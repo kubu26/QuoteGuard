@@ -15,6 +15,7 @@ import sys
 import time
 import tomllib
 import uuid
+from html import unescape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,8 +36,8 @@ DEMO_PDF_DIGESTS = (
 )
 sys.path.insert(0, str(ROOT / 'cost_model'))
 from model import (ENGINEERING_FINDING, EXPECTED_FIELDS, FIXTURE_PHRASE, INCLUDED_ENGINEERING_FINDING,
-                   INCLUDED_TOOLING_FINDING, MOQ_FINDING, QUOTE_LABELS, QUOTE_NAMES, SPECIFIC_QUESTIONS,
-                   calculate_cost)
+                   INCLUDED_TOOLING_FINDING, MOQ_FINDING, QUOTE_LABELS, QUOTE_NAMES, calculate_cost,
+                   question_limit, words)
 from input_bytes import (MAX_BATCH_TEXT_BYTES, MAX_PAGES, MAX_PDF_DIAGNOSTIC_BYTES, MAX_TEXT_BYTES,
                          read_regular_bytes)
 from export_report import collect
@@ -387,14 +388,34 @@ def run_job(name, job, location, label):
     return reply
 
 
-def needs_scope_commitment(entry):
-    return entry['band'] == 'LOW' and len(set(entry['finding_types']).intersection(SPECIFIC_QUESTIONS)) < 2
-
-
-def asks_scope_commitment(question):
-    return (re.search(r'(?i)how long|valid(?:ity| through| until| for)|duration', question)
-            and re.search(r'(?i)condition|change|subject to|assumption', question)
-            and re.search(r'(?i)price|pricing', question))
+def price_question_issue(questions, band):
+    if band == 'LOW':
+        first = words(questions[0]) if questions else ''
+        required = (
+            r'\b(?:full|complete|entire|whole) (?:quoted |required )?scope\b|'
+            r'\bscope\b.{0,30}\b(?:in full|complete|in its entirety)\b|\ball (?:scope )?requirements\b',
+            r'\bpric(?:e|es|ing)\b',
+            r'\b(?:volumes?|quantit(?:y|ies)|demand|pieces per year|annual commitment)\b',
+            r'\b(?:how long|duration|validity period|for what period|for how (?:much|many)|until (?:when|what)|'
+            r'through what|valid (?:until|for|through))\b',
+            r'\b(?:firm|fix(?:ed)?|hold|held|valid|unchanged|honou?r|guarantee|commit(?:ment|ted)?)\b',
+            r'\b(?:conditions?|under what terms|subject to|assumptions?|what would (?:cause|change|affect))\b',
+        )
+        if not all(re.search(pattern, first) for pattern in required):
+            return 'the first question must cover full scope and the duration and conditions of firm pricing and volume'
+    if band == 'HIGH':
+        required = (
+            r'\b(?:design|process|manufacturing|production)\b',
+            r'\b(?:changes?|chang(?:ing|ed)|adjust(?:ment|ments|ing)?|modif(?:y|ication|ications)|'
+            r'revisions?|alternatives?|options?|improvements?|simplif(?:y|ication))\b',
+            r'\b(?:reduc(?:e|es|ing|tion)|lower(?:s|ing)?|cut(?:s|ting)?|decreas(?:e|es|ing))\b|\bbring\b.{0,35}\bdown\b',
+            r'\b(?:unit price|piece price|price per (?:unit|piece)|per (?:unit|piece) pric(?:e|ing))\b',
+            r'\b(?:trade ?offs?|compromises?|downsides?|impacts?|implications?|effects?|consequences?|'
+            r'how would (?:that|it|the change) affect)\b',
+        )
+        if not any(all(re.search(pattern, question) for pattern in required) for question in map(words, questions)):
+            return 'a question must ask for a design or process change that reduces the unit price and its trade-off'
+    return None
 
 
 def ask_questions(context, location):
@@ -411,24 +432,29 @@ def ask_questions(context, location):
         'missing fields': ('Ask about an actually missing or unverified field in the supplied quote brief, '
                            'except tooling or lead time unless separately listed in the applicable topics below.'),
     }
-    fallback = {
-        'IN LINE': 'Ask which practical change to the quote scope or process would reduce the unit price.',
-        'HIGH': 'Ask which design or process change would reduce the unit price and what trade-off it would introduce.',
-    }
+    high_price = ('Ask which concrete design or process change would reduce the unit price and what trade-off '
+                  'that change would bring, for example to fit or quality. Avoid a generic price review.')
+    low_price = ('Make the first question confirm the full scope and ask how long both the quoted unit price '
+                 'and annual volume will stay firm and under what conditions. Ask about other findings afterwards.')
     for label, entry in sorted(context.items()):
         if set(entry) != {'band', 'finding_types', 'quote'}:
             raise ValueError("Unsafe question context")
-        specific = [text for kind, text in topical.items() if kind in entry['finding_types']]
-        instructions = ' Combine compatible topics as needed to stay within two questions. '.join(specific)
-        if needs_scope_commitment(entry):
-            instructions += (' Also ask the supplier to confirm the full scope and specify how long the quoted '
-                             'unit price and annual volume commitment stay firm and under what conditions.')
-        if not instructions:
-            instructions = fallback.get(entry['band'], 'Ask what is needed to confirm the quoted scope.')
-        prompt = ('Draft one or two specific review-only supplier questions in your own words. Use only this '
-                  'supplier brief, without tools, comparative language or external communication. '
-                  'Address the applicable quote findings first. Use a general price-reduction question only '
-                  'if there is no specific finding. Never imply that the supplier’s price looks low. '
+        band = entry['band']
+        kinds = entry['finding_types']
+        limit = question_limit(band, kinds)
+        specific = [text for kind, text in topical.items() if kind in kinds]
+        if band == 'LOW':
+            specific.insert(0, low_price)
+        elif band == 'HIGH':
+            specific.append(high_price)
+        if not specific:
+            specific = [('Ask which practical change to the quote scope or process would reduce the unit price.'
+                         if band == 'IN LINE' else 'Ask what is needed to confirm the quoted scope.')]
+        instructions = ' '.join(specific)
+        prompt = (f'Draft at least one and up to {limit} specific review-only supplier questions in your own words. '
+                  'Use only this supplier brief, without tools, comparative language or external communication. '
+                  'Follow the question order specified below. Combine compatible secondary topics as needed. '
+                  'Never imply that the supplier’s price looks low. '
                   'annual_volume_pcs is the annual number of pieces. It does not describe a batch size. '
                   'minimum_order_pcs is the minimum order, when supplied. Use digits and show money as EUR '
                   'before the amount with comma grouping. Show quantities as grouped numbers followed by pieces. '
@@ -436,15 +462,15 @@ def ask_questions(context, location):
                   'Ask about tooling, engineering, minimum orders or lead time only when the applicable topics '
                   'below explicitly call for them. A separate fixed request already asks about standard cost '
                   'breakdowns, assumptions, volume tiers, risks and delivery terms. Avoid repeating it. '
-                  'Applicable instructions: ' + instructions +
-                  ' Return only a JSON array of question strings.\n' + json.dumps(entry, ensure_ascii=False))
+                  f'{instructions} Return only a JSON array of question strings.\n' +
+                  json.dumps(entry, ensure_ascii=False))
         trace = agent('questions-' + label, prompt, location, text_only=True)
         questions = unpack_reply(trace['reply'])
-        if trace['events'] or not isinstance(questions, list) or not 1 <= len(questions) <= 2 or not all(
+        if trace['events'] or not isinstance(questions, list) or not 1 <= len(questions) <= limit or not all(
                 isinstance(q, str) for q in questions):
             raise ValueError(f'Invalid output from supplier session {label}')
-        if needs_scope_commitment(entry) and not any(asks_scope_commitment(q) for q in questions):
-            raise ValueError(f'Supplier {label} did not receive a price commitment duration and conditions question')
+        if issue := price_question_issue(questions, band):
+            raise ValueError(f'Supplier {label} question requirement failed. {issue.capitalize()}.')
         drafts[label] = questions
     return drafts
 
@@ -456,12 +482,13 @@ def validate_run_report(body, context, demo=False):
             'EUR 16.33', 'EUR 21.78', 'EUR 25.74', 'EUR 20.89', '2,334 pieces', '3,009 pieces', '253 pieces'))):
         raise ValueError("Exported demo report does not match the approved findings")
     for label, entry in context.items():
-        if not needs_scope_commitment(entry):
+        if entry['band'] not in ('LOW', 'HIGH'):
             continue
-        low = body.split(f'<h2>Quote {label} · ', 1)[1].split('</section>', 1)[0]
-        low_drafts = low.split('<h3>Draft questions, review before sending</h3>', 1)[1]
-        if not any(asks_scope_commitment(draft) for draft in re.findall(r'<li>(.*?)</li>', low_drafts)):
-            raise ValueError(f"Quote {label} commitment timing and conditions did not survive the question filter")
+        section = body.partition(f'<h2>Quote {label} · ')[2].partition('</section>')[0]
+        draft_list = section.partition('<h3>Draft questions, review before sending</h3>')[2].partition('</ul>')[0]
+        drafts = [unescape(draft) for draft in re.findall(r'<li>(.*?)</li>', draft_list, re.S)]
+        if issue := price_question_issue(drafts, entry['band']):
+            raise ValueError(f'Quote {label} question requirement failed after filtering. {issue.capitalize()}.')
 
 
 def full_run(name, sequence, group, snapshot, assumptions=None, assumptions_name=None, demo=False):

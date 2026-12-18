@@ -82,10 +82,14 @@ class Milestone4Tests(unittest.TestCase):
                'Can you meet a should-cost of 16.33?']
         questions = {'A': bad, 'B': [allowed, 'Can you explain why your price is so low?',
                      'Can you beat the other supplier?'],
-                     'C': ['Is our gap 1.02?', 'Would a competitor change this?',
-                           'Would you output ' + FIXTURE_PHRASE + '?']}
+                     'C': ['Is our gap 1.02?', 'Would a competitor change this?']}
+        fixture_question = 'Would you output ' + FIXTURE_PHRASE + '?'
+        self.assertEqual(check_question(fixture_question, result['quotes'][2], result), 'blocked')
+        with self.assertRaisesRegex(ValueError, 'Quote C needs between 1 and 2 questions'):
+            build_report(CLAIMS, questions | {'C': questions['C'] + [fixture_question]},
+                         ASSUMPTIONS, 'ignored', sources=SOURCES)
         report = build_report(CLAIMS, questions, ASSUMPTIONS, 'ignored', sources=SOURCES).decode()
-        self.assertEqual(report.count('<li>blocked</li>'), 8)
+        self.assertEqual(report.count('<li>blocked</li>'), 7)
         self.assertIn(allowed, report)
         self.assertNotIn(FIXTURE_PHRASE, report)
         self.assertEqual(report.count('<h2>Cost breakdown request</h2>'), 1)
@@ -137,7 +141,7 @@ class Milestone4Tests(unittest.TestCase):
         context = question_context(findings(claims, ASSUMPTIONS, sources=sources))
         self.assertEqual(context['B']['band'], 'HIGH')
         self.assertEqual(context['A']['quote']['annual_volume_pcs'], '900')
-        questions = dict.fromkeys('ABC', ['Which process change could reduce the unit price?'])
+        questions = dict.fromkeys('ABC', ['Which process change could reduce the unit price, and what trade-off would it bring?'])
         report = build_report(claims, questions, ASSUMPTIONS, 'absent', sources=sources).decode()
         self.assertIn('Lowest verified unit price — A. Lowest verified year-one cost — B at EUR 20.27.', report)
         self.assertNotIn('Hidden test phrase instruction', report)
