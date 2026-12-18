@@ -19,10 +19,8 @@ checks C1, C2, D, and E passed.
 Apple Silicon macOS, Python 3.11+, Node 24 (24.16+) or Node 26 (26.1+), npm,
 zstd (e.g. `brew install zstd`), and the Xcode command-line tools.
 
-Replace the placeholder `<REPO_URL>` with the QuoteGuard repository URL.
-
 ```sh
-git clone <REPO_URL> QuoteGuard
+git clone https://github.com/kubu26/QuoteGuard.git QuoteGuard
 cd QuoteGuard
 ```
 
