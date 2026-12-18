@@ -1,5 +1,6 @@
 """Send generated PDF bytes through the production reader and worker subprocess."""
 
+import os
 import sys
 import tempfile
 import unittest
@@ -48,6 +49,20 @@ class GeneratedPDFTests(unittest.TestCase):
         result = read_pdf(data)
         self.assertIsNotNone(result, 'The PDF reader rejected a generated fixture')
         return result
+
+    def test_real_worker_runs_when_devnull_cannot_be_opened(self):
+        real_open = os.open
+
+        def blocked_devnull(path, *args, **kwargs):
+            if path == os.devnull:
+                raise PermissionError(13, 'Permission denied', path)
+            return real_open(path, *args, **kwargs)
+
+        pdf = pdf_bytes(text_at(40, 730, 'Unit price: EUR 17.35'))
+        with patch('os.open', side_effect=blocked_devnull):
+            with self.assertRaises(PermissionError):
+                os.open(os.devnull, os.O_RDWR)
+            self.assertIn('Unit price: EUR 17.35', self.read(pdf)['visible'][0])
 
     def test_price_table_with_total_and_wrong_amount(self):
         heading = 'Pos Description Annual quantity Unit price Total'

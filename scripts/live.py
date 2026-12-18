@@ -37,7 +37,8 @@ sys.path.insert(0, str(ROOT / 'cost_model'))
 from model import (ENGINEERING_FINDING, EXPECTED_FIELDS, FIXTURE_PHRASE, INCLUDED_ENGINEERING_FINDING,
                    INCLUDED_TOOLING_FINDING, MOQ_FINDING, QUOTE_LABELS, QUOTE_NAMES, SPECIFIC_QUESTIONS,
                    calculate_cost)
-from input_bytes import MAX_BATCH_TEXT_BYTES, MAX_PAGES, MAX_TEXT_BYTES, read_regular_bytes
+from input_bytes import (MAX_BATCH_TEXT_BYTES, MAX_PAGES, MAX_PDF_DIAGNOSTIC_BYTES, MAX_TEXT_BYTES,
+                         read_regular_bytes)
 from export_report import collect
 from report_html import validate
 
@@ -346,6 +347,25 @@ def read_quotes(texts, location):
     return claims, outcome
 
 
+def save_pdf_failures(name, job, expected_digest=None):
+    run, action = job['run'], job['action']
+    argv = [*HOST_CLI, 'sandbox', 'exec', name, '--no-tty', '--no-login-shell', '--',
+            GUEST_PYTHON, '-I', '-B', '/usr/local/lib/quoteguard/emit_report.py', '--pdf-failures', run, action]
+    data = collect(argv, maximum=MAX_PDF_DIAGNOSTIC_BYTES)
+    if expected_digest is not None and sha(data) != expected_digest:
+        raise ValueError("Guest PDF diagnostic SHA-256 mismatch")
+    failures = json.loads(data)
+    reason = re.compile(r'(?:timeout|memory|import error|input unavailable|invalid output|output limit|'
+                        r'(?:exit|signal|launch error) [0-9]{1,4})')
+    if (not isinstance(failures, dict) or not failures.keys() <= job['inputs'].keys()
+            or any(not isinstance(value, str) or not reason.fullmatch(value) for value in failures.values())):
+        raise ValueError("Unexpected guest PDF diagnostic data")
+    if failures:
+        directory = PRIVATE / 'diagnostics'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        write_json(directory / f'pdf-{run}-{action}.json', failures)
+
+
 def run_job(name, job, location, label):
     staged = PRIVATE / ('job-' + job['run'] + '.json')
     write_json(staged, job)
@@ -355,8 +375,16 @@ def run_job(name, job, location, label):
         staged.unlink()
     _, receipt = tool_call(FIXED_COMMAND, location, label)
     if receipt.get('error'):
-        raise ValueError(f'{label}: sandbox exec failed')
-    return unpack_reply(receipt['output'])
+        message = f'{label}: sandbox exec failed'
+        try:
+            save_pdf_failures(name, job)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise ValueError(message) from error
+        raise ValueError(message)
+    reply = unpack_reply(receipt['output'])
+    if 'pdf_failures_sha256' in reply:
+        save_pdf_failures(name, job, reply['pdf_failures_sha256'])
+    return reply
 
 
 def needs_scope_commitment(entry):

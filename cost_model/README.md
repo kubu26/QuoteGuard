@@ -23,7 +23,9 @@ verifies the amount, field context, per-piece basis and applicable price
 tier. In a price table with a total, the value must reconcile with the
 quantity multiplied by the unit price. Hidden and AI-directed text is retained for reading evidence and
 excluded from source verification. Scans without text require manual review.
-A PDF that exceeds the worker limits is shown as “could not be read”.
+A PDF that fails to read is shown as “could not be read”. The worker’s stderr
+is drained in 4 KiB chunks. The operator gets short failure codes in the
+gitignored `.openclaw/openshell/m5/diagnostics/` directory.
 At least two readable quotes are required.
 
 OpenClaw writes one or two questions per supplier from its own verified

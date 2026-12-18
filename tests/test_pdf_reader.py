@@ -1,11 +1,13 @@
 """Exercise the reader boundary locally without parsing PDFs on the Mac."""
 
 import hashlib
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,8 +15,10 @@ from unittest.mock import patch
 from quote_fixtures import ROOT, demo_batch, document
 
 sys.path[:0] = [str(ROOT / 'cost_model'), str(ROOT / 'scripts')]
-from live import receive_text_batch
-from model import build_report, findings, runtime_sources
+from emit_report import read_report
+from input_bytes import MAX_PDF_DIAGNOSTIC_BYTES, WORKER_IMPORT_EXIT, WORKER_MEMORY_EXIT
+from live import receive_text_batch, save_pdf_failures
+from model import build_report, findings, main, open_directory, runtime_sources
 from pdf_worker import MEMORY_BYTES, Visibility, cap_memory
 from quote_pdf import read_pdf
 from source_lines import AI_INSTRUCTION, CHECK, EXPECTED_FIELDS, MISSING, SCAN, verify_fields
@@ -109,11 +113,15 @@ class ReaderTests(unittest.TestCase):
         run = 'a' * 24
         demo, submitted = demo_batch()
         submitted.pop('C')
-        effects = [SimpleNamespace(stdout=json.dumps(demo['A'][1]).encode()),
-                   SimpleNamespace(stdout=json.dumps(demo['B'][1]).encode()),
-                   subprocess.TimeoutExpired('worker', 6),
-                   subprocess.CalledProcessError(1, 'worker'),
-                   SimpleNamespace(stdout=json.dumps(document([], scan=True)).encode())]
+        def read(pdf, *, on_failure):
+            if pdf == b'a':
+                return demo['A'][1]
+            if pdf == b'b':
+                return demo['B'][1]
+            if pdf == b'e':
+                return document([], scan=True)
+            return on_failure('timeout' if pdf == b'c' else 'memory')
+
         with tempfile.TemporaryDirectory(dir=ROOT / '.openclaw') as folder:
             root = Path(folder)
             manifest = {}
@@ -121,10 +129,11 @@ class ReaderTests(unittest.TestCase):
                 data = char.encode()
                 (root / f'quote-{run}-{label}.pdf').write_bytes(data)
                 manifest[label] = {'filename': f'{label}.pdf', 'sha256': hashlib.sha256(data).hexdigest()}
-            with patch('quote_pdf.subprocess.run', side_effect=effects) as child:
-                sources, receipts = runtime_sources(root, run, manifest)
-                self.assertEqual(child.call_count, 5)
-                self.assertEqual(child.call_args.kwargs['timeout'], 6)
+            failures = {}
+            with patch('quote_pdf.read_pdf', side_effect=read) as reader:
+                sources, receipts = runtime_sources(root, run, manifest, failures=failures)
+                self.assertEqual(reader.call_count, 5)
+            self.assertEqual(failures, {'C': 'timeout', 'D': 'memory'})
             result = findings(submitted, sources=sources)
             self.assertEqual([q['status'] for q in result['quotes']],
                              ['readable', 'readable', 'could not be read', 'could not be read', SCAN])
@@ -137,8 +146,10 @@ class ReaderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / '.openclaw') as folder:
             worker = Path(folder) / 'worker.py'
             worker.write_text('import time\ntime.sleep(10)\n')
+            failures = []
             with patch('quote_pdf.WORKER', worker), patch('quote_pdf.PDF_TIMEOUT_SECONDS', .08):
-                self.assertIsNone(read_pdf(b'unused'))
+                self.assertIsNone(read_pdf(b'unused', on_failure=failures.append))
+            self.assertEqual(failures, ['timeout'])
             # Darwin's Python mapping needs a larger test cap. The guest
             # constant above is the limit used by the Linux entry point.
             cap = (1024 ** 4) if sys.platform == 'darwin' else MEMORY_BYTES
@@ -147,12 +158,64 @@ class ReaderTests(unittest.TestCase):
                 'from pdf_worker import cap_memory\nimport mmap\n'
                 f'cap_memory({cap})\n'
                 f'try:\n mmap.mmap(-1, {cap * 2})\n'
-                'except (OSError, MemoryError):\n sys.exit(71)\n'
+                f'except (OSError, MemoryError):\n sys.exit({WORKER_MEMORY_EXIT})\n'
                 'print("{}")\n')
             probe = subprocess.run([sys.executable, '-I', '-B', worker], capture_output=True, timeout=6)
-            self.assertEqual(probe.returncode, 71, probe.stderr.decode())
+            self.assertEqual(probe.returncode, WORKER_MEMORY_EXIT, probe.stderr.decode())
             with patch('quote_pdf.WORKER', worker):
-                self.assertIsNone(read_pdf(b'unused'))
+                self.assertIsNone(read_pdf(b'unused', on_failure=failures.append))
+            self.assertEqual(failures, ['timeout', 'memory'])
+
+    def test_noisy_stderr_is_drained_in_bounded_chunks_and_never_logged(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.openclaw') as folder:
+            worker = Path(folder) / 'worker.py'
+            worker.write_text(
+                'import sys\n'
+                'for _ in range(64):\n sys.stderr.buffer.write(b"private PDF text" * 4096)\n'
+                'data = sys.stdin.buffer.read()\n'
+                'if data.startswith(b"exit "):\n sys.exit(int(data[5:]))\n'
+                'print("{}")\n'
+            )
+            failures = []
+            with patch('quote_pdf.WORKER', worker):
+                self.assertEqual(read_pdf(bytes(1024 * 1024), on_failure=failures.append), {})
+                for code in (WORKER_IMPORT_EXIT, 23):
+                    self.assertIsNone(read_pdf(f'exit {code}'.encode(), on_failure=failures.append))
+            self.assertEqual(failures, ['import error', 'exit 23'])
+
+    def test_private_diagnostic_receipt_and_report_status(self):
+        run = 'b' * 24
+        manifest = {'A': {'filename': 'a.pdf', 'sha256': 'a' * 64},
+                    'B': {'filename': 'b.pdf', 'sha256': 'b' * 64}}
+        job = {'action': 'extract', 'run': run, 'inputs': manifest}
+        doc = document(['Supplier: Fictional Company'])
+
+        def collect_sources(_root, _run, _manifest, *, failures):
+            failures['A'] = 'launch error 13'
+            return {'A': ('a.pdf', None), 'B': ('b.pdf', doc)}, {key: item['sha256'] for key, item in manifest.items()}
+
+        with tempfile.TemporaryDirectory(dir=ROOT / '.openclaw') as folder:
+            root = Path(folder)
+            (root / 'quote-job.json').write_text(json.dumps(job))
+            output = io.StringIO()
+            with (patch('model.open_directory', side_effect=lambda name, parent=None:
+                        open_directory(root if name == '/sandbox' else name, parent)),
+                  patch('model.runtime_sources', side_effect=collect_sources), redirect_stdout(output)):
+                main()
+            receipt = json.loads(output.getvalue())
+            self.assertNotIn('launch error 13', output.getvalue())
+            batch = json.loads(read_report(root, run, text_batch=True))
+            self.assertEqual(batch['A'], {'status': 'failed', 'pages': []})
+            data = read_report(root, run, pdf_action='extract')
+            with patch('live.PRIVATE', root), patch('live.collect', return_value=data) as collect:
+                save_pdf_failures('test-sandbox', job, receipt['pdf_failures_sha256'])
+                self.assertEqual(collect.call_args.kwargs['maximum'], MAX_PDF_DIAGNOSTIC_BYTES)
+                self.assertEqual(json.loads((root / 'diagnostics' / f'pdf-{run}-extract.json').read_text()),
+                                 {'A': 'launch error 13'})
+            with patch('live.PRIVATE', root), patch('live.collect', return_value=b'{"A": "private PDF text"}'):
+                with self.assertRaisesRegex(ValueError, 'Unexpected guest PDF diagnostic data'):
+                    save_pdf_failures('test-sandbox', job)
+            self.assertEqual(read_report(root, run, pdf_action='report'), b'{}')
 
     def test_mac_checks_text_batch_digest_and_shape(self):
         batch = {'A': {'status': 'ok', 'pages': [['Supplier A']]},

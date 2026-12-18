@@ -8,6 +8,7 @@ import sys
 import unicodedata
 from decimal import Decimal, DecimalException
 from fractions import Fraction
+from functools import partial
 from itertools import combinations
 from math import ceil
 from pathlib import Path
@@ -16,7 +17,7 @@ from statistics import median
 HERE = Path(__file__).resolve().parent
 if __name__ == '__main__':
     sys.path.insert(0, str(HERE))
-from input_bytes import MAX_BATCH_TEXT_BYTES, read_regular_bytes
+from input_bytes import MAX_BATCH_TEXT_BYTES, PDF_JOB_ACTIONS, read_regular_bytes
 from report_html import MAX_REPORT_BYTES, render, validate
 from source_lines import BUNDLED, CHECK, EXPECTED_FIELDS, FIXTURE_PHRASE, INCLUDED, LABELS, MISSING, SCAN, verify_fields
 
@@ -526,7 +527,7 @@ def open_directory(name, parent=None):
     return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
 
 
-def runtime_sources(workspace, run, manifest):
+def runtime_sources(workspace, run, manifest, *, failures=None):
     if not re.fullmatch(r'[0-9a-f]{24}', run) or not isinstance(manifest, dict) or not 2 <= len(manifest) <= 8:
         raise ValueError("Invalid runtime quote inputs")
     if set(manifest) != set(QUOTE_LABELS[:len(manifest)]):
@@ -534,11 +535,13 @@ def runtime_sources(workspace, run, manifest):
     from quote_pdf import read_pdf
 
     sources, verified = {}, {}
+    failures = {} if failures is None else failures
     for label, entry in sorted(manifest.items()):
         filename, expected = entry['filename'], entry['sha256']
         if not isinstance(filename, str) or not filename or Path(filename).name != filename:
             raise ValueError("Invalid quote display name")
         if expected is None:
+            failures[label] = 'input unavailable'
             sources[label] = (filename, None)
             continue
         if not re.fullmatch(r'[0-9a-f]{64}', expected):
@@ -547,7 +550,7 @@ def runtime_sources(workspace, run, manifest):
         actual = hashlib.sha256(pdf).hexdigest()
         if actual != expected:
             raise ValueError(f'Quote {label} SHA-256 mismatch')
-        sources[label] = (filename, read_pdf(pdf))
+        sources[label] = (filename, read_pdf(pdf, on_failure=partial(failures.__setitem__, label)))
         verified[label] = actual
     return sources, verified
 
@@ -579,27 +582,37 @@ def main():
         if assumptions is not None and (not isinstance(assumptions_name, str) or
                                         not assumptions_name or Path(assumptions_name).name != assumptions_name):
             raise ValueError("An assumptions file name is required in should-cost mode")
-        sources, digests = runtime_sources(Path('/sandbox'), job['run'], job['inputs'])
-        if job['action'] == 'extract':
+        run, action = job['run'], job['action']
+        if action not in PDF_JOB_ACTIONS:
+            raise ValueError("Invalid quote job")
+        failures = {}
+        try:
+            sources, digests = runtime_sources(Path('/sandbox'), run, job['inputs'], failures=failures)
+        finally:
+            if failures:
+                diagnostics = json.dumps(failures).encode()
+                publish_guest_output(workspace, f'{run}-{action}-pdf-failures.json', diagnostics)
+        receipt = {'pdf_sha256': digests}
+        if failures:
+            receipt['pdf_failures_sha256'] = hashlib.sha256(diagnostics).hexdigest()
+        if action == 'extract':
             documents = {label: {'status': doc['status'], 'pages': doc['pages']} if doc else
                          {'status': 'failed', 'pages': []} for label, (_, doc) in sources.items()}
             payload = json.dumps(documents, ensure_ascii=False).encode()
             if len(payload) > MAX_BATCH_TEXT_BYTES:
                 raise ValueError("Quote text batch exceeds its size limit")
-            publish_guest_output(workspace, job['run'] + '.json', payload)
-            print(json.dumps({'text_sha256': hashlib.sha256(payload).hexdigest(), 'pdf_sha256': digests}))
+            publish_guest_output(workspace, run + '.json', payload)
+            print(json.dumps(receipt | {'text_sha256': hashlib.sha256(payload).hexdigest()}))
             return
-        if job['action'] == 'findings':
+        if action == 'findings':
             result = findings(job['claims'], assumptions, sources=sources, assumptions_name=assumptions_name)
-            print(json.dumps({'briefs': question_context(result), 'pdf_sha256': digests}))
+            print(json.dumps(receipt | {'briefs': question_context(result)}))
             return
-        if job['action'] != 'report' or not re.fullmatch(r'[0-9a-f]{24}', job['run']):
-            raise ValueError("Invalid report job")
         report = build_report(job['claims'], job['questions'], assumptions, job['fixture'],
                               sources=sources, assumptions_name=assumptions_name)
-        name = job['run'] + '.html'
+        name = run + '.html'
         publish_guest_output(workspace, name, report)
-        print(json.dumps({'report': name, 'bytes': len(report), 'pdf_sha256': digests,
+        print(json.dumps(receipt | {'report': name, 'bytes': len(report),
                           'report_sha256': hashlib.sha256(report).hexdigest()}))
     finally:
         os.close(workspace)

@@ -71,7 +71,7 @@ class FlexibleQuotesTests(unittest.TestCase):
                     (self.root / f'quote-{run}-{label}.pdf').write_bytes(raw)
                 sources, claims = self.records(folder)
                 returned = {data[k]: doc for k, (_, doc) in sources.items()}
-                with patch('quote_pdf.read_pdf', side_effect=returned.__getitem__):
+                with patch('quote_pdf.read_pdf', side_effect=lambda pdf, **_: returned[pdf]):
                     rows, receipts = runtime_sources(self.root, run, manifest)
                 self.assertEqual(rows, sources)
                 self.assertEqual(receipts, {k: v['sha256'] for k, v in manifest.items()})
@@ -106,7 +106,7 @@ class FlexibleQuotesTests(unittest.TestCase):
         for label, raw in data.items():
             (self.root / f'quote-{run}-{label}.pdf').write_bytes(raw)
         returned = {data[k]: doc for k, (_, doc) in sources.items()}
-        with patch('quote_pdf.read_pdf', side_effect=returned.__getitem__):
+        with patch('quote_pdf.read_pdf', side_effect=lambda pdf, **_: returned[pdf]):
             actual, _ = runtime_sources(self.root, run, manifest)
         self.assertEqual(actual, sources)
         report = build_report(claims, dict.fromkeys(claims, ['What payment terms can you offer?']),

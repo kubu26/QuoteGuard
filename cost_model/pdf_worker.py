@@ -1,5 +1,6 @@
 """Linux guest PDF extraction with bounded allocation, decoding and page count."""
 
+import errno
 import io
 import json
 import logging
@@ -12,7 +13,8 @@ from collections import Counter
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from input_bytes import MAX_PAGES, MAX_PDF_BYTES, MAX_TEXT_BYTES
+from input_bytes import (MAX_PAGES, MAX_PDF_BYTES, MAX_TEXT_BYTES,
+                         WORKER_IMPORT_EXIT, WORKER_MEMORY_EXIT)
 from source_lines import AI_INSTRUCTION
 
 MEMORY_BYTES = 384 * 1024 * 1024
@@ -214,4 +216,13 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except ImportError:
+        sys.exit(WORKER_IMPORT_EXIT)
+    except MemoryError:
+        sys.exit(WORKER_MEMORY_EXIT)
+    except OSError as error:
+        if error.errno == errno.ENOMEM:
+            sys.exit(WORKER_MEMORY_EXIT)
+        raise
