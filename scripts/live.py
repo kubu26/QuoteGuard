@@ -15,6 +15,7 @@ import sys
 import time
 import tomllib
 import uuid
+from decimal import Decimal, DecimalException
 from html import unescape
 from pathlib import Path
 
@@ -418,6 +419,21 @@ def price_question_issue(questions, band):
     return None
 
 
+def low_scope_question(brief):
+    try:
+        price = Decimal(str(brief['unit_price']))
+        volume = Decimal(str(brief['annual_volume_pcs']))
+    except (KeyError, DecimalException) as error:
+        raise ValueError("LOW supplier brief must contain a unit price and annual volume") from error
+    if (not price.is_finite() or not 0 < price < 10**16 or price.as_tuple().exponent < -8
+            or not volume.is_finite() or not 0 < volume < 10**16 or volume != volume.to_integral_value()):
+        raise ValueError("LOW supplier brief has an invalid unit price or annual volume")
+    precision = max(2, -price.normalize().as_tuple().exponent)
+    return (f'Can you confirm the full scope included in the quote at EUR {price:,.{precision}f} per piece '
+            f'for an annual volume of {volume:,.0f} pieces, and state how long the unit price and annual '
+            'volume will each remain firm and under what conditions?')
+
+
 def ask_questions(context, location):
     drafts = {}
     topical = {
@@ -434,24 +450,27 @@ def ask_questions(context, location):
     }
     high_price = ('Ask which concrete design or process change would reduce the unit price and what trade-off '
                   'that change would bring, for example to fit or quality. Avoid a generic price review.')
-    low_price = ('Make the first question confirm the full scope and ask how long both the quoted unit price '
-                 'and annual volume will stay firm and under what conditions. Ask about other findings afterwards.')
     for label, entry in sorted(context.items()):
         if set(entry) != {'band', 'finding_types', 'quote'}:
             raise ValueError("Unsafe question context")
         band = entry['band']
         kinds = entry['finding_types']
-        limit = question_limit(band, kinds)
+        first = [low_scope_question(entry['quote'])] if band == 'LOW' else []
+        remaining = question_limit(band, kinds) - len(first)
         specific = [text for kind, text in topical.items() if kind in kinds]
         if band == 'LOW':
-            specific.insert(0, low_price)
-        elif band == 'HIGH':
-            specific.append(high_price)
-        if not specific:
-            specific = [('Ask which practical change to the quote scope or process would reduce the unit price.'
-                         if band == 'IN LINE' else 'Ask what is needed to confirm the quoted scope.')]
+            request = (f'Draft up to {remaining} review-only follow-up questions in your own words. '
+                       'The first question about scope, price and volume commitment is already supplied. '
+                       'Ask only about the other findings listed below. Return [] if none apply. ')
+        else:
+            request = f'Draft at least one and up to {remaining} specific review-only supplier questions in your own words. '
+            if band == 'HIGH':
+                specific.append(high_price)
+            if not specific:
+                specific.append('Ask which practical change to the quote scope or process would reduce the unit price.'
+                                if band == 'IN LINE' else 'Ask what is needed to confirm the quoted scope.')
         instructions = ' '.join(specific)
-        prompt = (f'Draft at least one and up to {limit} specific review-only supplier questions in your own words. '
+        prompt = (request +
                   'Use only this supplier brief, without tools, comparative language or external communication. '
                   'Follow the question order specified below. Combine compatible secondary topics as needed. '
                   'Never imply that the supplier’s price looks low. '
@@ -465,10 +484,11 @@ def ask_questions(context, location):
                   f'{instructions} Return only a JSON array of question strings.\n' +
                   json.dumps(entry, ensure_ascii=False))
         trace = agent('questions-' + label, prompt, location, text_only=True)
-        questions = unpack_reply(trace['reply'])
-        if trace['events'] or not isinstance(questions, list) or not 1 <= len(questions) <= limit or not all(
-                isinstance(q, str) for q in questions):
+        model_questions = unpack_reply(trace['reply'])
+        if (trace['events'] or not isinstance(model_questions, list) or len(model_questions) > remaining
+                or not (first or model_questions) or not all(isinstance(q, str) for q in model_questions)):
             raise ValueError(f'Invalid output from supplier session {label}')
+        questions = first + model_questions
         if issue := price_question_issue(questions, band):
             raise ValueError(f'Supplier {label} question requirement failed. {issue.capitalize()}.')
         drafts[label] = questions
