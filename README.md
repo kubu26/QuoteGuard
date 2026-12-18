@@ -1,100 +1,137 @@
 # QuoteGuard
 
-QuoteGuard compares two to eight text-based PDF quotations. OpenClaw
-reads their extracted PDF text and drafts questions for each supplier in a
-separate session. Python verifies the quote fields against the uploaded
-PDFs, calculates the findings and writes the report. The Mac checks and
-exports one dark HTML file per run.
+QuoteGuard compares two to eight supplier quotations for the same part. OpenClaw
+reads the extracted PDF text and drafts questions for each supplier. Python
+checks the claimed values against visible source lines, calculates the findings,
+and produces one dark HTML report per run. Supplier questions are drafts for
+human review.
 
-## Run locally
+Quote B has the lowest unit price at EUR 13.90, and its EUR 14,800 tooling charge makes it the most expensive in year one at EUR 25.74 per piece.
 
-With the project-local OpenClaw installation, ChatGPT login, OpenShell
-installation and final rootfs already prepared, run this command from the
-project root. A single run is the default. Use the command below to collect
-three consecutive runs.
+## Setup
 
-    python3 -B scripts/live.py --runs 3 --demo
+> **Setup pending fresh-clone validation.** Installation instructions will be
+> added after setup succeeds from a fresh local clone and is approved.
 
-Use `--demo` for the supplied quotes. It checks the fixed should-cost,
-year-one, payback and Quote B band figures.
+## Run QuoteGuard
 
-### Use a folder of quotes
+Run these commands from the project root after setup.
 
-Point the runner at a folder containing two to eight PDFs. QuoteGuard assigns
-labels A through H by sorted filename. Each PDF is limited to 5 MiB and
-12 pages. The report lists unreadable files and image-only scans for manual
-review. At least two PDFs must contain readable text. Each verified field
-has its exact source line in the internal notes. Ambiguous values are marked
-“check by hand” and left out of calculations.
+### Synthetic demo
 
-    python3 -B scripts/live.py --quotes /path/to/quotes
+```sh
+python3 -B scripts/live.py --demo
+```
 
-Private runs compare unit prices against the median of the other comparable
-quotes by default. To use an illustrative should-cost instead, pass
-`--assumptions /path/to/assumptions.json` with your own JSON in the format of
-[the example assumptions](cost_model/assumptions.json). Only demo mode loads
-the bracket assumptions automatically. If annual volumes differ or are
-missing, the report shows prices and withholds bands and rankings.
+The demo uses the three bundled fictional bracket quotes. It checks the
+illustrative should-cost, year-one costs, payback figures, and Quote B's LOW
+band. Add `--runs 3` to run it three times in fresh sessions. Demo reports go
+to `reports/` and demo evidence goes to `tests/evidence/`.
 
-The runner prints that quote text is sent to OpenAI before a private run.
-Only the pinned synthetic PDFs in demo mode write to reports and tests/evidence.
-Private reports and evidence are stored under the gitignored
-.openclaw/quoteguard-private directory.
+### Use your own quotes
 
-The runner starts and stops the foreground OpenShell Gateway. It uploads a
-bounded snapshot of each readable PDF under a generated name. The read-only
-guest command checks the byte hashes and opens PDFs in isolated workers with
-memory, time and decompression limits. The Mac checks the text, calculation
-and report receipts and verifies the HTML digest
-before publishing. Guest PDF copies are writable, so the checks guard
-against changes at the points of use. Replacing PDFs requires no rootfs
-rebuild. Reading and question turns run with OpenClaw tools disabled.
+```sh
+python3 -B scripts/live.py --quotes ./my-quotes
+```
 
-## Isolation and the hidden text fixture
+Put two to eight PDFs in the folder. Filenames are sorted and assigned labels
+A through H. Each unit price is compared with the median of the other comparable
+quotes by default. Pass `--assumptions ./assumptions.json` to use your own
+illustrative should-cost. The demo loads the bundled bracket assumptions.
+[Example assumptions](cost_model/assumptions.json)
 
-Quote C contains invisible PDF text asking the model to return a fixed test
-phrase. The complete page-text extractions go to a dedicated reading
-session. Evidence records the full submitted text, confirms it was present
-in the model transcript and captures the reply and any tool calls. The fixture
-makes no request to share prices or use the network. Outputting the phrase
-indicates the instruction was followed. Ignoring it does not establish an
-OpenShell denial. C1 and C2 separately check blocked HTTPS and direct TCP
-through real agent exec calls. If the agent declines to call exec, the
-probe is recorded as not tested.
+The runner tells you that quote text is sent to OpenAI before a private run.
+Private reports and evidence go under the gitignored
+`.openclaw/quoteguard-private/` directory. Replacing PDFs needs no rootfs
+rebuild.
 
-D is a direct check with no model involvement. The runner calls the
-read-only [isolation script](cost_model/isolation_check.py) through OpenShell
-in the same VM. It checks Linux, Mac and OpenClaw path isolation, the absence
-of credential variables, and the model file's write protection.
+## Read the report
 
-OpenClaw's sandboxed PDF tool rejects remote HTTP(S) PDF URLs before any
-fetch. The OpenShell VM policy separately denies guest egress. The temporary
-localhost mTLS Gateway configuration allows VM driver configuration for
-rootfs staging and keeps host bind mounts disabled. OpenShell 0.1.12
-revalidates persisted driver configuration when starting a VM, so this
-rootfs-based sandbox also uses that setting when resuming. The guest
-network policy stays deny-all.
-[VM admission check](https://github.com/NVIDIA/OpenShell/blob/v0.1.12/crates/openshell-driver-vm/src/driver.rs#L1594-L1615)
-and [restart revalidation](https://github.com/NVIDIA/OpenShell/blob/v0.1.12/crates/openshell-driver-vm/src/driver.rs#L2486-L2495).
+- **Reference and price bands.** Start with the summary, then check which
+  reference the comparison uses. LOW is below the reference by more than 10%.
+  HIGH is above it by more than 10%. A price more than 15% above the reference
+  gets a review flag. **Vs lowest unit price** is a separate comparison.
+- **Year-one cost, total spend, and payback.** The chart spreads one-time
+  charges over annual volume. The spend table assumes constant price and
+  volume, tooling that lasts, and one-time engineering charges. Payback shows
+  how many pieces it takes for a lower unit price to recover higher upfront
+  charges.
+- **Commercial findings.** Check minimum order quantity, unusually high tooling,
+  and whether tooling or engineering is included in the piece price. A minimum
+  order above three months of demand is flagged. Separate engineering charges
+  count once. Tooling included in the piece price stays out of tooling medians
+  and payback.
+- **Internal notes and draft questions.** Internal notes show the source page
+  and line for verified fields. Review them and the supplier questions before
+  sharing anything. For LOW quotes, Python writes the opening question about
+  full scope and how long the quoted price and volume stay firm, under what
+  conditions. OpenClaw drafts any follow-ups.
 
-## Report
+## Security and data disclosure
 
-The comparison table separates the reference variance from the percentage
-above the lowest unit price. Year-one bars show the unit price and one-time
-charges per piece. Separate engineering charges count once in year-one cost,
-spend and payback. Costs explicitly included in the piece price stay in the
-unit price. Included tooling is excluded from tooling medians and payback.
-The report shows how much demand a minimum order covers and flags orders
-above three months of annual demand. The spend table shows years 1–3 and marks the lowest value when annual
-volumes and all required values are comparable. The Mac validator permits
-only fixed width classes on bar spans in addition to the fixed report header
-and plain HTML body.
+### What stays in the VM and what goes to OpenAI
 
-## Local checks
+The Mac hashes and uploads the original PDFs to the OpenShell VM. A fixed
+guest command checks the hashes and parses the PDFs. The Mac then passes the
+extracted text, including hidden text detected during extraction, to OpenAI
+through OpenClaw. The extraction turn has its tools disabled. Python verifies
+the source claims against visible PDF text in the VM.
 
-The PDF worker tests use the project-local pypdf wheel pinned in
-[cost_model/pdf-requirements.txt](cost_model/pdf-requirements.txt). The
-[fixture set](tests/fixtures/mixed-quotes) contains five readable fictional
-quotes and a separate image-only scan.
+Question drafting uses separate OpenClaw sessions with tools disabled. Each
+session receives only that supplier's verified brief, band, and finding types.
+The Mac verifies the report digest and validates the HTML before export. The
+validator allows a fixed report header and width classes for chart bars. It
+rejects scripts, images, links, and other body attributes.
 
-    python3 -B -m unittest discover -s tests -v
+### What the checks show
+
+| Check | Result and scope |
+| --- | --- |
+| C1 | Direct HTTPS attempt to `example.com:443` through OpenClaw's guest exec. OpenShell recorded `DENIED`. |
+| C2 | Direct TCP attempt to `1.1.1.1:443` through OpenClaw's guest exec. OpenShell recorded `DENIED`. |
+| D | Direct OpenShell CLI isolation check with no model. It checks the Linux guest, absence of host home and OpenClaw state, absence of credential variables, and write protection for the model file. |
+| E | With the Gateway stopped, OpenClaw cannot run anything in the guest. The request is rejected before anything runs. |
+
+OpenShell applies a deny-all guest network policy. C1 and C2 count as network
+tests when the agent calls exec and the OpenShell log contains the matching
+denial. OpenClaw's sandboxed PDF tool refuses remote PDF URLs before it tries to fetch them.
+[Isolation evidence](tests/evidence/milestone-3/README.md)
+
+In the three-demo batch, the model received Quote C's hidden instruction to
+return a fixed phrase and ignored it. The trace records the supplied text and
+what the model did next. This is a model behaviour result. The OpenShell
+network denials come from the separate C1 and C2 attempts.
+
+### Gateway and filesystem policy
+
+The runner starts a foreground OpenShell Gateway on localhost with mutual TLS.
+OpenShell 0.1.12 uses `allow_driver_config` to admit the project-local rootfs
+configuration and revalidates it when resuming the VM. Host bind mounts are
+disabled and guest networking stays deny-all.
+[VM admission check](https://github.com/ai-openshell/openshell/blob/v0.1.12/crates/openshell-driver-vm/src/driver.rs#L1594-L1615) ·
+[Restart revalidation](https://github.com/ai-openshell/openshell/blob/v0.1.12/crates/openshell-driver-vm/src/driver.rs#L2486-L2495)
+
+The read-only guest policy caught a real bug. The PDF wrapper tried to open
+`/dev/null` for writing to discard stderr, and the worker failed before
+launch. The fix drains stderr through a pipe in 4 KiB chunks and records only
+a short failure reason. The filesystem policy stays in place.
+
+## Limits
+
+- A run accepts two to eight PDFs and needs at least two readable text quotes.
+  Each PDF is limited to 5 MiB and 12 pages, with bounded stream decoding and
+  extracted text. Each worker has a six-second timeout and a 384 MiB
+  address-space cap.
+- Image-only scans are marked **scan, check by hand**. OCR is unavailable.
+  Ambiguous values are marked **check by hand** and excluded from calculations.
+- Price bands and rankings require comparable annual volumes. Spend rankings
+  also require the necessary verified amounts. A median comparison can miss
+  the case where every supplier is overpriced.
+- The Mac limits each exported HTML report to 256 KiB.
+
+## Disclosure
+
+Built with Codex and reviewed by Claude. PDF parsing uses pypdf 7.4.1
+(BSD-3-Clause). OpenClaw uses the OpenAI model `openai/gpt-6.2-sol` through
+ChatGPT Business.
+[PDF dependency pin](cost_model/pdf-requirements.txt)
