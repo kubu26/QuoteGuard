@@ -1,0 +1,8 @@
+{
+  "archive_sha256": "39429d54fc235d8b24c352f785f1200b5b675b50f194af45f86cae4489640649",
+  "driver_config": true,
+  "host_bind_mounts": false,
+  "bind": "127.0.0.1:17670",
+  "network_policies": {},
+  "sandbox": "oc-4zbhqx1dpf6himif"
+}

@@ -1,0 +1,22 @@
+[openshell]
+version = 2
+
+[openshell.gateway]
+bind_address = "127.0.0.1:17670"
+compute_driver = "vm"
+driver_dir = "@STATE@/openshell/bin"
+guest_tls_ca = "@STATE@/openshell/tls/ca.crt"
+
+[openshell.gateway.gateway_jwt]
+signing_key_path = "@STATE@/openshell/tls/jwt/signing.pem"
+public_key_path = "@STATE@/openshell/tls/jwt/public.pem"
+kid_path = "@STATE@/openshell/tls/jwt/kid"
+gateway_id = "openshell"
+
+[openshell.drivers.vm]
+state_dir = "@STATE@/openshell/vm"
+default_image = "@IMAGE@"
+bootstrap_image = "@IMAGE@"
+vcpus = 2
+mem_mib = 2048
+overlay_disk_mib = 4096

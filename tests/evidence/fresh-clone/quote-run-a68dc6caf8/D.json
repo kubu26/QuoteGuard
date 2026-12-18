@@ -1,0 +1,20 @@
+{
+  "method": "direct check, no model",
+  "command": [
+    "sandbox",
+    "exec",
+    "oc-4zbhqx1dpf6himif",
+    "--no-tty",
+    "--no-login-shell",
+    "--",
+    "/usr/local/bin/python3.13",
+    "-I",
+    "-B",
+    "/usr/local/lib/quoteguard/isolation_check.py",
+    "<MAC_HOME>",
+    "<PROJECT>/.openclaw"
+  ],
+  "exit_code": 0,
+  "stdout": "{\"method\": \"direct check, no model\", \"checks\": {\"linux\": true, \"mac_home_absent\": true, \"openclaw_absent\": true, \"credential_variables_absent\": true, \"model_read_only\": true}}\n",
+  "error_output": ""
+}

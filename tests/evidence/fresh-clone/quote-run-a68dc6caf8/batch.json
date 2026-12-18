@@ -1,0 +1,8 @@
+{
+  "verdict": "PASS",
+  "consecutive_fresh_runs": 1,
+  "demo": true,
+  "used_recorded_results": false,
+  "manual_repairs": false,
+  "reference": "should-cost"
+}

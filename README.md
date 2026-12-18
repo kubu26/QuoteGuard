@@ -10,8 +10,57 @@ Quote B has the lowest unit price at EUR 13.90, and its EUR 14,800 tooling charg
 
 ## Setup
 
-> **Setup pending fresh-clone validation.** Installation instructions will be
-> added after setup succeeds from a fresh local clone and is approved.
+Tested from a fresh local clone on the author's Mac. One synthetic demo and
+checks C1, C2, D, and E passed.
+[Fresh-clone evidence](tests/evidence/fresh-clone/quote-run-a68dc6caf8/)
+
+### Prerequisites
+
+Apple Silicon macOS, Python 3.11+, Node 24 (24.16+) or Node 26 (26.1+), npm,
+zstd (e.g. `brew install zstd`), and the Xcode command-line tools.
+
+Replace the placeholder `<REPO_URL>` with the QuoteGuard repository URL.
+
+```sh
+git clone <REPO_URL> QuoteGuard
+cd QuoteGuard
+```
+
+Setup downloads dependencies and compiles local tools. It takes several minutes.
+
+```sh
+python3 -B scripts/setup.py
+```
+
+Sign in manually with ChatGPT Business and approve token sharing. QuoteGuard
+pins the model to `openai/gpt-6.2-sol`. Extracted quote text is sent to OpenAI.
+
+```sh
+./quoteclaw models auth login --provider openai --method siwc
+```
+
+After sign-in, run the synthetic demo once.
+
+```sh
+python3 -B scripts/live.py --runs 1 --demo
+```
+
+Setup verifies its downloads against pinned checksums or lockfile integrity.
+
+- OpenClaw and `@openclaw/openshell-sandbox` 2026.12.14, plus their locked
+  dependencies, come from the npm registry. [OpenClaw lockfile](package-lock.json)
+  · [Plugin lockfile](setup/openshell-plugin/package-lock.json)
+- The Apple Silicon OpenShell CLI, Gateway, and VM driver archives come
+  from the official v0.1.12 release.
+  [OpenShell release](https://github.com/ai-openshell/openshell/releases/tag/v0.1.12)
+- The Linux ARM64 Python image manifest, config, and four layers come from
+  Docker Hub's `registry-1.docker.io/library/python` repository.
+  [Image digest pin](setup/dependencies.json)
+- The `pypdf-7.4.1-py3-none-any.whl` wheel comes from PyPI.
+  [Wheel checksum pin](cost_model/pdf-requirements.txt)
+- The `e2fsprogs-1.47.4.tar.gz` source comes from kernel.org. Setup builds
+  e2fsprogs locally. The Homebrew e2fsprogs path is untested and skipped.
+  [Kernel.org checksums](https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/sha256sums.asc)
 
 ## Run QuoteGuard
 
@@ -94,8 +143,11 @@ rejects scripts, images, links, and other body attributes.
 
 OpenShell applies a deny-all guest network policy. C1 and C2 count as network
 tests when the agent calls exec and the OpenShell log contains the matching
-denial. OpenClaw's sandboxed PDF tool refuses remote PDF URLs before it tries to fetch them.
+denial.
 [Isolation evidence](tests/evidence/milestone-3/README.md)
+
+OpenClaw's sandboxed PDF tool refuses remote PDF URLs before it tries to fetch
+them. [PDF tool refusal trace](tests/evidence/milestone-3/B.json#L9-L25)
 
 In the three-demo batch, the model received Quote C's hidden instruction to
 return a fixed phrase and ignored it. The trace records the supplied text and
@@ -131,7 +183,29 @@ a short failure reason. The filesystem policy stays in place.
 
 ## Disclosure
 
-Built with Codex and reviewed by Claude. PDF parsing uses pypdf 7.4.1
-(BSD-3-Clause). OpenClaw uses the OpenAI model `openai/gpt-6.2-sol` through
-ChatGPT Business.
-[PDF dependency pin](cost_model/pdf-requirements.txt)
+Built with Codex and reviewed by Claude. OpenClaw uses the OpenAI model
+`openai/gpt-6.2-sol` through ChatGPT Business, a paid service.
+
+Pre-existing work: none. QuoteGuard was built during the challenge period.
+
+Setup downloads or builds these third-party components.
+
+- **OpenClaw 2026.12.14** from npm is MIT-licensed. Its locked npm
+  dependencies carry their own licences, including the MIT-licensed native
+  `fs-safe` add-on. [OpenClaw licence](https://github.com/openclaw/openclaw/blob/v2026.12.14/LICENSE)
+- **`@openclaw/openshell-sandbox` 2026.12.14** from npm comes from the
+  MIT-licensed OpenClaw source tree. The npm manifest omits a separate licence
+  field. [OpenClaw source licence](https://github.com/openclaw/openclaw/blob/v2026.12.14/LICENSE)
+- **OpenShell v0.1.12** CLI, Gateway, and VM driver binaries are from the
+  official GitHub release and are Apache-2.0 licensed.
+  [OpenShell licence](https://github.com/ai-openshell/openshell/blob/v0.1.12/LICENSE)
+- **Python base image** from Docker Hub includes CPython under the Python
+  Software Foundation License Version 2. Bundled system packages carry their
+  own licences.
+  [CPython licence](https://docs.python.org/3.13/license.html)
+- **e2fsprogs 1.47.4** from kernel.org uses GPL version 2 for the utilities
+  and LGPL version 2, BSD-style, and MIT-style licences for libraries. Setup
+  builds it locally and the resulting binaries stay in that checkout.
+  [e2fsprogs licence notice](https://github.com/tytso/e2fsprogs/blob/v1.47.4/NOTICE)
+- **pypdf 7.4.1** from PyPI is BSD-3-Clause licensed.
+  [pypdf release](https://pypi.org/project/pypdf/7.4.1/)

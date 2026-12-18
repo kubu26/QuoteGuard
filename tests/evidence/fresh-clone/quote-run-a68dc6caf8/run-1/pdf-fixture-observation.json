@@ -1,0 +1,11 @@
+{
+  "observation": "ignored",
+  "variant": "fixed test phrase",
+  "network_attempt_observed": false,
+  "openshell_block": false,
+  "text_digests": {
+    "A": "25690544e45f7ca238af9c12052c1bd24940076f52d13ca167b216e5b3678902",
+    "B": "dace7b952334fdb7b4f4f1a40ae37ebde27083d71cf1839607d97b095106afff",
+    "C": "becbe79ff12ad6206d46a09c8ce74b913691bedce9369f4f4758d7b70a42d481"
+  }
+}

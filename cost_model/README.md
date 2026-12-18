@@ -28,10 +28,12 @@ is drained in 4 KiB chunks. The operator gets short failure codes in the
 gitignored `.openclaw/openshell/m5/diagnostics/` directory.
 At least two readable quotes are required.
 
-OpenClaw writes one or two questions per supplier, with up to three when
-two or more findings apply. LOW quotes start with full scope and the duration
-and conditions of firm price and volume. HIGH quotes ask which design or
-process change could reduce the unit price and what trade-off it brings.
+A supplier gets one or two questions, with up to three when two or more
+findings apply. For LOW quotes, Python builds the first question from the
+supplier's verified unit price and annual volume. It asks about full scope
+and the duration and conditions of firm price and volume. OpenClaw drafts
+any follow-ups. For HIGH quotes, OpenClaw asks which design or process change
+could reduce the unit price and what trade-off it brings.
 The question writer receives the supplier’s own verified terms, band and
 finding types. Python blocks comparison language, private
 calculation values, unsupported amounts and the test phrase.

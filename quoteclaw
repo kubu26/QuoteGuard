@@ -8,10 +8,13 @@ openshell_dir="$state_dir/openshell"
 cd "$project_dir"
 
 exec env -i \
-  PATH="$openshell_dir/bin:$PATH" TERM="${TERM:-dumb}" TMPDIR="$state_dir/tmp" \
+  HOME="$state_dir/home" PATH="$openshell_dir/bin:$PATH" TERM="${TERM:-dumb}" \
+  TMPDIR="$state_dir/tmp" OPENCLAW_INTERNAL_WORKER_TMPDIR="$state_dir/tmp" \
+  NODE_COMPILE_CACHE="$state_dir/node-cache" \
   XDG_CONFIG_HOME="$openshell_dir/config" XDG_STATE_HOME="$openshell_dir/state" \
   XDG_CACHE_HOME="$openshell_dir/cache" XDG_DATA_HOME="$openshell_dir/data" \
   XDG_RUNTIME_DIR="$openshell_dir/run" OPENSHELL_LOCAL_TLS_DIR="$openshell_dir/tls" \
+  MKE2FS_CONFIG="$openshell_dir/config/mke2fs.conf" \
   OPENSHELL_COLOR=never \
   OPENCLAW_HOME="$state_dir/home" \
   OPENCLAW_STATE_DIR="$state_dir" \

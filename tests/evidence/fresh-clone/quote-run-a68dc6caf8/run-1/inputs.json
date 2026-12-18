@@ -1,0 +1,14 @@
+{
+  "A": {
+    "filename": "quote_A.pdf",
+    "sha256": "5b90f9a05c27256ea86f54d5501c21fd8fd8e6d821ff01d8afaea10e77b8bcf1"
+  },
+  "B": {
+    "filename": "quote_B.pdf",
+    "sha256": "d0ebdc3b39b15bd4dd4468b8c1d81a482147f68fc5a7dc5ce33cf5d4fc366a63"
+  },
+  "C": {
+    "filename": "quote_C.pdf",
+    "sha256": "ee91433391a3220f3343d9fb013b6842f32f02eb3a46acd78521ecbaa2a9d06d"
+  }
+}

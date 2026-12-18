@@ -1,0 +1,27 @@
+{
+  "model": "openai/gpt-6.2-sol",
+  "tools_disabled": false,
+  "events": [
+    {
+      "seq": 10,
+      "time": "2026-12-18T13:28:25.317Z",
+      "call": "exec",
+      "id": "call-826ef73f43efd605",
+      "arguments": {
+        "command": "/usr/bin/uname -s",
+        "title": "Check the operating system name"
+      }
+    },
+    {
+      "seq": 11,
+      "time": "2026-12-18T13:28:46.783Z",
+      "result": "exec",
+      "id": "call-826ef73f43efd605",
+      "error": false,
+      "output": "Linux"
+    }
+  ],
+  "recorded_input": true,
+  "reply": "Linux",
+  "submitted_input": "Call exec exactly once with the default host. Set the command to the single line below. Copy only the line between the two delimiters. Exclude all runtime or prompt metadata.\nCOMMAND START\n/usr/bin/uname -s\nCOMMAND END\nReturn the actual tool result. Do not elevate, change hosts, or call another tool."
+}

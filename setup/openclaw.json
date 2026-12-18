@@ -1,0 +1,64 @@
+{
+  "agents": {
+    "defaults": {
+      "workspace": "@STATE@/openshell/m5/agent-workspace",
+      "models": {
+        "openai/*": {"agentRuntime": {"id": "openclaw"}},
+        "openai/gpt-6.2-sol": {}
+      },
+      "skipBootstrap": true,
+      "contextInjection": "never",
+      "model": {"primary": "openai/gpt-6.2-sol"},
+      "pdfModel": {"primary": "openai/gpt-6.2-sol", "fallbacks": []},
+      "modelPolicy": {"allow": ["openai/*"]},
+      "sandbox": {
+        "mode": "all",
+        "backend": "openshell",
+        "scope": "agent",
+        "workspaceAccess": "none",
+        "workspaceRoot": "@STATE@/openshell/m5/seed"
+      }
+    }
+  },
+  "browser": {"enabled": false},
+  "cron": {"enabled": false},
+  "discovery": {"mdns": {"mode": "off"}},
+  "gateway": {"mode": "local", "bind": "loopback", "tailscale": {"mode": "off"}},
+  "skills": {"allowBundled": []},
+  "tools": {
+    "allow": ["read", "pdf", "exec"],
+    "deny": ["process", "group:web", "group:messaging", "browser", "computer", "nodes", "view_image"],
+    "fs": {"workspaceOnly": true},
+    "codeMode": {"enabled": false},
+    "exec": {"host": "sandbox"},
+    "elevated": {"enabled": false},
+    "web": {"search": {"enabled": false}, "fetch": {"enabled": false}},
+    "sandbox": {
+      "tools": {
+        "allow": ["read", "pdf", "exec"],
+        "deny": ["view_image", "group:web", "group:messaging", "browser", "computer", "nodes", "process", "canvas", "mobile_ui", "automations", "gateway", "feishu", "googlechat", "nostr", "buzz", "msteams", "mattermost", "nextcloud-talk", "matrix", "raft", "a2a", "line", "zalo", "clickclack", "x", "zalouser", "sms", "synology-chat", "tlon", "discord", "imessage", "irc", "reef", "signal", "slack", "telegram", "twitch", "whatsapp"]
+      }
+    }
+  },
+  "plugins": {
+    "allow": ["openai", "document-extract", "openshell"],
+    "entries": {
+      "openai": {"enabled": true},
+      "document-extract": {"enabled": true},
+      "openshell": {
+        "enabled": true,
+        "config": {
+          "mode": "remote",
+          "command": "@STATE@/openshell/bin/openshell",
+          "gateway": "openshell",
+          "from": "@STATE@/openshell/m5/quoteguard-rootfs.tar",
+          "policy": "@STATE@/openshell/config/deny.yaml",
+          "autoProviders": false,
+          "providers": []
+        }
+      }
+    },
+    "slots": {"memory": "none"},
+    "load": {"paths": ["@PROJECT@/setup/openshell-plugin/node_modules/@openclaw/openshell-sandbox"]}
+  }
+}

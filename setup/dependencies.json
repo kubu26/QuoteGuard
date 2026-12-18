@@ -1,0 +1,17 @@
+{
+  "openshell_version": "0.1.12",
+  "openshell_assets": {
+    "openshell": "d0d13a5a7b8e7b6d9d2a51ea626325c5fbb4f061b01b822d45310346c2677041",
+    "openshell-gateway": "5b38d9f77a8ed0eee448dea8d2266dae0f4bbc880f6769e7604bf595c93ef6cc",
+    "openshell-driver-vm": "f1c11371e44e00e1597b40b822dfb88ef1939ec04836a08e0e515d2700f22788"
+  },
+  "e2fsprogs": {
+    "version": "1.47.4",
+    "sha256": "da274408bebbfd13a5a2fc3cfc66e3ffff17c48534673aa67f88d49b99123b96"
+  },
+  "base_image": {
+    "registry": "registry-1.docker.io",
+    "repository": "library/python",
+    "manifest": "sha256:1fe519ebd04989f9d6927bfa447fb0767110a1f5934c9fc95d6cfafbfc358c90"
+  }
+}
