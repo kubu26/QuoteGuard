@@ -10,9 +10,9 @@ Quote B has the lowest unit price at EUR 13.90, and its EUR 14,800 tooling charg
 
 ## Demo
 
-[**▶ Watch QuoteGuard in 1:34**](https://rawcdn.githack.com/kubu26/QuoteGuard/443e31fe66eeb840b19dca73dca34a5287818df1/docs/QuoteGuard-Demo.mp4) · [Download MP4 (8 MB)](https://github.com/kubu26/QuoteGuard/raw/main/docs/QuoteGuard-Demo.mp4) · English captions
+[**▶ Watch QuoteGuard in 1:34**](https://rawcdn.githack.com/kubu26/QuoteGuard/e59e2afd74575537dffdb533fb9f0a40a31132e1/docs/QuoteGuard-Demo.mp4) · [Download MP4 (8 MB)](https://github.com/kubu26/QuoteGuard/raw/main/docs/QuoteGuard-Demo.mp4) · English captions
 
-[![Watch the QuoteGuard demo covering three supplier quotes, tooling costs and OpenShell network checks](docs/QuoteGuard-Demo.jpg)](https://rawcdn.githack.com/kubu26/QuoteGuard/443e31fe66eeb840b19dca73dca34a5287818df1/docs/QuoteGuard-Demo.mp4)
+[![Watch the QuoteGuard demo covering three supplier quotes, tooling costs and OpenShell network checks](docs/QuoteGuard-Demo.jpg)](https://rawcdn.githack.com/kubu26/QuoteGuard/e59e2afd74575537dffdb533fb9f0a40a31132e1/docs/QuoteGuard-Demo.mp4)
 
 At **1:08**, the terminal shows OpenShell blocking two test connections from
 the guest VM. The report still completes. The network restriction applies to
