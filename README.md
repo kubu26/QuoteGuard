@@ -8,6 +8,17 @@ human review.
 
 Quote B has the lowest unit price at EUR 13.90, and its EUR 14,800 tooling charge makes it the most expensive in year one at EUR 25.74 per piece.
 
+## Demo
+
+[**▶ Watch QuoteGuard in 1:34**](https://rawcdn.githack.com/kubu26/QuoteGuard/3b374853debb539562645f62a59e17252f1da9be/docs/QuoteGuard-Demo.mp4) · [Download MP4 (8 MB)](https://github.com/kubu26/QuoteGuard/raw/main/docs/QuoteGuard-Demo.mp4) · English captions
+
+[![Watch the QuoteGuard demo covering three supplier quotes, tooling costs and OpenShell network checks](docs/QuoteGuard-Demo.jpg)](https://rawcdn.githack.com/kubu26/QuoteGuard/3b374853debb539562645f62a59e17252f1da9be/docs/QuoteGuard-Demo.mp4)
+
+At **1:08**, the terminal shows OpenShell blocking two test connections from
+the guest VM. The report still completes. The network restriction applies to
+the guest. On the host, OpenClaw sends extracted text to OpenAI for analysis.
+[See the data flow and security checks](#security-and-data-disclosure).
+
 ## Setup
 
 Tested from a fresh local clone on the author's Mac. One synthetic demo and
