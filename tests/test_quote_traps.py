@@ -131,6 +131,26 @@ class QuoteTrapTests(unittest.TestCase):
         self.assertIn(f'<li>{question}</li>', report)
         validate_run_report(report, question_context(result), demo=True)
 
+    def test_two_quote_peer_medians_allow_only_own_unit_price(self):
+        sources, submitted = demo_batch()
+        del sources['C'], submitted['C']
+        result = findings(submitted, sources=sources)
+        a, b = result['quotes']
+        self.assertEqual((a['band'], b['band']), ('HIGH', 'LOW'))
+        context = question_context(result)
+        high = ('At an annual volume of 1,250 pieces, what specific design or process change would reduce '
+                'the quoted unit price of EUR 18.47, and what trade-off would it introduce for fit or quality?')
+        low = low_scope_question(context['B']['quote'])
+        for quote, question, own, other in ((a, high, '18.47', '13.90'), (b, low, '13.90', '18.47')):
+            with self.subTest(supplier=quote['label']):
+                self.assertIn(f'EUR {own}', question)
+                self.assertEqual(check_question(question.replace(own, other), quote, result), 'blocked')
+                self.assertEqual(check_question(question, quote, result), question)
+
+        drafts = {'A': [high], 'B': [low]}
+        report = build_report(submitted, drafts, None, 'absent', sources=sources).decode()
+        validate_run_report(report, context)
+
     def test_low_follow_ups_append_to_the_template_and_may_be_empty(self):
         context = {'B': {'band': 'LOW', 'finding_types': ['tooling'], 'quote': DEMO_B_BRIEF}}
         for follow_ups in ([TOOLING_QUESTION], []):

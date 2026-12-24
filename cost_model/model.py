@@ -495,19 +495,29 @@ def check_question(draft, quote, result):
                                     or re.search(r'\b(?:annual|yearly|per year|quoted volume|'
                                                  r'(?:quoted|stated|specified|given|this)\s+batch)\b', clean))):
         return 'blocked'
-    private = [value for q in result['quotes']
-               for key, value in q['computed'].items() if key in ('reference', 'gap', 'annual')]
+
+    def displayed_amounts(value):
+        return {Decimal(display_number(abs(value), decimals).replace(',', '')) for decimals in (0, 1, 2)}
+
+    forbidden = set()
     if result['estimate'] is not None:
-        private.append(result['estimate'])
+        forbidden.update(displayed_amounts(result['estimate']))
     for q in result['quotes']:
+        for key, value in q['computed'].items():
+            if key not in ('reference', 'gap', 'annual'):
+                continue
+            amounts = displayed_amounts(value)
+            # With two quotes, each verified price is the other quote's peer median.
+            if (key == 'reference' and result['estimate'] is None and q is not quote
+                    and value == quote['fields']['unit_price']):
+                amounts.discard(quote['fields']['unit_price'])
+            forbidden.update(amounts)
         if q['tooling_reference'] is None:
             continue
         # A bidder may repeat a verified amount from its own quote.
         median_amount = Decimal(display_number(q['tooling_reference']).replace(',', ''))
         if median_amount not in permitted:
-            private.append(q['tooling_reference'])
-    forbidden = {Decimal(display_number(abs(v), decimals).replace(',', ''))
-                 for v in private for decimals in (0, 1, 2)}
+            forbidden.update(displayed_amounts(q['tooling_reference']))
     if quoted_numbers - permitted or quoted_numbers & forbidden:
         return 'blocked'
     return format_question_amounts(draft.strip(), quote['fields'], quote['engineering_parts'])
