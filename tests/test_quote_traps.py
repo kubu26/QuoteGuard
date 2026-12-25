@@ -168,6 +168,8 @@ class QuoteTrapTests(unittest.TestCase):
         self.assertIn('design or process change', prompts['questions-B'])
         self.assertIn('trade-off', prompts['questions-C'])
         self.assertIn('up to 2', prompts['questions-C'])
+        # The report filter recognizes this wording as the supplier's own price.
+        self.assertTrue(all('the quoted unit price of EUR' in prompt for prompt in prompts.values()))
         self.assertTrue(all(call.kwargs['text_only'] for call in mock.call_args_list))
 
     def test_question_limit_counts_distinct_findings(self):

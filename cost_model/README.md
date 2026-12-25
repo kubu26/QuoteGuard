@@ -37,6 +37,11 @@ could reduce the unit price and what trade-off it brings.
 The question writer receives the supplier’s own verified terms, band and
 finding types. Python blocks comparison language, private
 calculation values, unsupported amounts and the test phrase.
+A supplier's own figure can equal a private value. With two quotes, each price
+is the other quote's reference. The figure then passes only where the wording
+names it as the supplier's quoted term, such as “reduce the quoted unit price
+of EUR 13.90”. Asking a supplier to match, reach or change by that amount
+stays blocked.
 
 ## Local tests
 

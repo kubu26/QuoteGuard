@@ -58,6 +58,32 @@ LOW_HINT = re.compile(r'\b(?:low|lower|lowest|below|cheap|cheaply|cheaper|cheape
                       r'unusually|surprisingly|underpriced|underpricing|undercut|bargain|'
                       r'less expensive|below market|too good)\b')
 
+# With two quotes, each supplier's price is also the other supplier's private reference, so
+# digits alone cannot tell a disclosure from the supplier's own term. Only these phrases name
+# a figure as the supplier's own. Every other use of the same digits stays blocked.
+OWN_LEAD = (r'(?:\byour |(?:^|[.;?!] )(?:(?:at|with|given|for) )?the (?=quoted|stated|current)|\bcovered by (?:the )?|'
+            r'\b(?:reduc(?:e|es|ing|tion (?:in|of))|lower(?:s|ing)?|cut(?:s|ting)?|decreas(?:e|es|ing)|'
+            r'(?:bring|driv|determin|affect|influenc)(?:e|es|s|ing)?|makes? up|behind|does|long|included in|'
+            r'(?:contribut(?:e|es|ing)(?: most)?|commitment) to|accounts? for|(?:effect|impact) on)(?: down| both)? (?:the|this) )'
+            r'(?:(?:quoted|stated|current|separate) )*')
+OWN_NEXT = r'(?=[?.,;:)]|$| (?:and|or|at|for|by|if|with|without|while|under|each|most|further|\w+ly)\b)'
+OWN_CASH = rf'(?:(?:eur|€) ?)?(?P<number>{NUMBER.pattern})(?: ?(?:euros?\b|eur\b|€))?'
+OWN_PRICE = r'(?:(?:unit|piece|per[ -](?:piece|unit)) )?price(?: per (?:piece|unit))?'
+OWN_CHARGE = r'(?: (?:charge|cost|amount|quote|fee|price|total)s?)?'
+OWN_TERMS = [(term, re.compile(pattern)) for term, label, following in (
+    ('unit_price', rf'{OWN_PRICE}|quote', rf'(?: quoted)? {OWN_PRICE}|(?: per |/)(?:piece|unit)'),
+    ('tooling', rf'(?:tooling|tools?){OWN_CHARGE}', rf' (?:tooling|tools?){OWN_CHARGE}'),
+    ('engineering', *[rf'{space}(?:engineering|nre|development|programming|samples?|first[ -]article){OWN_CHARGE}'
+                      for space in ('', ' ')]),
+) for pattern in (rf'{OWN_LEAD}(?:{label})(?: (?:of|at|from|down from) | \((?:currently )?|, currently ){OWN_CASH}',
+                  rf'{OWN_LEAD}{OWN_CASH}(?:{following}){OWN_NEXT}')]
+OWN_TERMS += [(term, re.compile(pattern)) for term, pattern in (
+    # Private figures are amounts of money, so a count of pieces or days cannot disclose one.
+    ('pieces', rf'(?P<number>{NUMBER.pattern})[ -](?:pieces?|pcs|units?)\b(?! pric)'),
+    ('pieces', rf'\b(?:volume|quantity|demand|commitment|order|moq) of (?P<number>{NUMBER.pattern})'),
+    ('days', rf'(?P<number>{NUMBER.pattern})(?:[ -](?:calendar )?days?\b|%)'),
+)]
+
 
 def display_number(value, decimals=2, signed=False):
     """Round exactly once, for display, with ties away from zero."""
@@ -413,6 +439,18 @@ def numbers(text):
     return {Decimal(re.sub(r'[,\s]', '', token)) for token in NUMBER.findall(normalized(text))}
 
 
+def without_own_terms(draft, quote):
+    """Take out the figures that the wording names as this supplier's own quoted terms."""
+    fields, text = quote['fields'], normalized(draft)
+    own = {'unit_price': (fields['unit_price'],), 'tooling': (fields['tooling'],),
+           'engineering': quote['engineering_parts'], 'pieces': (fields['quantity'], fields['moq']),
+           'days': numbers(f'{fields["lead_time_days"]} {fields["payment_terms"]}')}
+    for term, pattern in OWN_TERMS:
+        text = pattern.sub(lambda match: match[0].replace(match['number'], '#')
+                           if numbers(match['number']) <= set(own[term]) else match[0], text)
+    return text
+
+
 def format_question_amounts(question, fields, engineering_parts=()):
     amounts = {value for value in (fields['unit_price'], fields['tooling'], *engineering_parts)
                if isinstance(value, Decimal)}
@@ -508,7 +546,7 @@ def check_question(draft, quote, result):
             private.append(q['tooling_reference'])
     forbidden = {Decimal(display_number(abs(v), decimals).replace(',', ''))
                  for v in private for decimals in (0, 1, 2)}
-    if quoted_numbers - permitted or quoted_numbers & forbidden:
+    if quoted_numbers - permitted or numbers(without_own_terms(draft.strip(), quote)) & forbidden:
         return 'blocked'
     return format_question_amounts(draft.strip(), quote['fields'], quote['engineering_parts'])
 
