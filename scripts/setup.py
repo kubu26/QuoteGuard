@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import platform
 import plistlib
-import pwd
 import re
 import secrets
 import shlex
@@ -23,8 +22,6 @@ import urllib.request
 from build_rootfs import BASE_DIGEST, WHEEL, approved_files, pinned_pdf_library, sha256
 
 ROOT = Path(__file__).resolve().parents[1]
-HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
-ORIGINAL_STATE = HOME.resolve() / 'QuoteGuard/.openclaw'
 TEMPLATES = ROOT / 'setup'
 STATE = ROOT / '.openclaw'
 SHELL = STATE / 'openshell'
@@ -55,10 +52,19 @@ def say(message):
     print(message, flush=True)
 
 
+def other_checkout_state(path):
+    """Return the state folder of another QuoteGuard checkout if it holds path."""
+    resolved = Path(path).resolve()
+    # The launcher marks a checkout, so an ordinary ~/.openclaw install stays usable.
+    return next((folder for folder in (resolved, *resolved.parents)
+                 if folder.name == STATE.name and folder != STATE
+                 and os.path.isfile(folder.parent / 'quoteclaw')), None)
+
+
 def ensure_clone_path(path):
     resolved = path.resolve()
-    if resolved.is_relative_to(ORIGINAL_STATE):
-        raise ValueError(f'Path points into the original checkout state: {resolved}')
+    if other_checkout_state(resolved):
+        raise ValueError(f'Path points into the state of another QuoteGuard checkout: {resolved}')
     if not resolved.is_relative_to(ROOT):
         raise ValueError(f'Path escapes the clone: {resolved}')
     return resolved
@@ -122,23 +128,23 @@ def preflight():
     say('Tested versions: Python 3.13.16, Node 26.13.1, OpenClaw 2026.12.14, OpenShell 0.1.12.')
     interpreter = Path(sys.executable).resolve()
     say(f'Python {platform.python_version()} = {interpreter}')
-    if interpreter.is_relative_to(ORIGINAL_STATE):
-        raise ValueError('Python comes from the original checkout state')
+    if other_checkout_state(interpreter):
+        raise ValueError(f'Python comes from the state of another QuoteGuard checkout: {interpreter}')
     if sys.version_info < (3, 11):
         raise ValueError('Python 3.11 or higher is required')
     if (platform.system(), platform.machine()) != ('Darwin', 'arm64'):
         raise ValueError('This setup targets Apple Silicon macOS')
     paths()
     for entry in os.environ.get('PATH', '').split(os.pathsep):
-        if Path(entry).resolve().is_relative_to(ORIGINAL_STATE):
-            raise ValueError(f'PATH contains the original checkout state: {entry}')
+        if other_checkout_state(entry):
+            raise ValueError(f'PATH contains the state of another QuoteGuard checkout: {entry}')
     for tool in TOOLS:
         executable = shutil.which(tool)
         if not executable:
             raise ValueError(f'Missing host prerequisite: {tool}')
         resolved = Path(executable).resolve()
-        if resolved.is_relative_to(ORIGINAL_STATE):
-            raise ValueError(f'Host tool comes from the original checkout state: {tool}')
+        if other_checkout_state(resolved):
+            raise ValueError(f'Host tool comes from the state of another QuoteGuard checkout: {tool}')
         say(f'{tool} = {resolved}')
     node = run(['node', '--version'], quiet=True)
     say(f'Node {node} (engine: >=24.16.0 <25 or >=26.1.0)')
