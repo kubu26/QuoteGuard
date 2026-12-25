@@ -54,21 +54,23 @@ def render(result, fixture_observation):
     def item(label, value):
         return f'<li>{escape(label)} <strong>{escape(str(value))}</strong></li>'
 
-    def row(tag, values, highlights=()):
+    def row(tag, values, highlights=(), suffix=''):
         cells = []
         for index, value in enumerate(values):
             text = escape(str(value))
             if index in highlights:
-                text = f'<strong>{text} · lowest</strong>'
+                text = f'<strong>{text} · lowest{suffix}</strong>'
             cells.append(f'<{tag}>{text}</{tag}>')
         return '<tr>' + ''.join(cells) + '</tr>'
 
-    def price(value):
-        return value if isinstance(value, str) else f'EUR {value:,.2f}'
+    def price(quote, field):
+        value = quote['fields'][field]
+        return value if isinstance(value, str) else f'{quote["fields"]["currency"]} {value:,.2f}'
 
     estimates, quotes = result['components'], result['quotes']
     reference_title = 'Vs should-cost' if result['estimate'] is not None else 'Vs other quotes’ median'
-    parts = [HEAD, '<h1>QuoteGuard</h1>',
+    note = result['currency_note']
+    parts = [HEAD, '<h1>QuoteGuard</h1>', *([f'<p><strong>{escape(note)}</strong></p>'] if note else []),
              *(f'<p>{escape(line)}</p>' for line in result['summary']),
              '<section><h2>Quote comparison</h2><table><thead>',
              row('th', ['Supplier', 'Unit price', 'Vs lowest unit price', reference_title, 'Band', 'Tooling', 'Engineering', 'MOQ (pieces)', 'Year one per piece',
@@ -80,20 +82,22 @@ def render(result, fixture_observation):
         if not quote['readable']:
             parts.append(row('td', [f'{quote["label"]} · {supplier}', *(['—'] * 10), quote['status'].capitalize()]))
             continue
-        parts.append(row('td', [f'{quote["label"]} · {supplier}', price(f['unit_price']),
-                                quote['vs_lowest'], quote['variance'], quote['band'], price(f['tooling']),
-                                price(f['engineering']), f['moq'] if isinstance(f['moq'], str) else f'{f["moq"]:,.0f}',
+        parts.append(row('td', [f'{quote["label"]} · {supplier}', price(quote, 'unit_price'),
+                                quote['vs_lowest'], quote['variance'], quote['band'], price(quote, 'tooling'),
+                                price(quote, 'engineering'), f['moq'] if isinstance(f['moq'], str) else f'{f["moq"]:,.0f}',
                                 quote['year_one'],
                                 f['lead_time_days'], f['payment_terms'], ' '.join(quote['flags']) or 'None']))
     parts.append('</tbody></table></section>')
     parts.append('<section><h2>Year-one cost per piece</h2><p>Teal shows unit price. Amber shows one-time charges per piece.</p>')
+    if len({q['fields']['currency'] for q in quotes if 'bar' in q}) > 1:
+        parts.append('<p>Each currency has its own bar scale. Do not compare bars across currencies.</p>')
     for quote in quotes:
         label = quote['label']
         if 'bar' not in quote:
             parts.append(f'<p>{label} · Year-one cost unavailable</p>')
             continue
         unit, tool = quote['bar']
-        parts.append(f'<p><strong>{label}</strong> · Unit price {price(quote["fields"]["unit_price"])}'
+        parts.append(f'<p><strong>{label}</strong> · Unit price {price(quote, "unit_price")}'
                      f' · Tooling per piece {quote["piece_tooling"]}'
                      f' · Engineering per piece {quote["piece_engineering"]} · Total {quote["year_one"]}</p>')
         parts.append(f'<div><span class="w{unit}"></span><span class="w{tool}"></span></div>')
@@ -108,7 +112,7 @@ def render(result, fixture_observation):
         label = quote['label']
         display = quote.get('spend_display', {})
         parts.append(row('td', [label, *(display.get(year, '—') for year in (1, 2, 3))],
-                         [year for year in (1, 2, 3) if label in winners.get(year, ())]))
+                         [year for year in (1, 2, 3) if label in winners.get(year, ())], quote.get('rank_suffix', '')))
     parts.append('</tbody></table></section>')
     for quote in quotes:
         if not quote['readable']:
@@ -118,7 +122,7 @@ def render(result, fixture_observation):
                       item('Unit price gap per piece', quote['gap']),
                       item('Unit price gap per year', quote['annual_gap']),
                       item('Year-one tooling per piece', quote['piece_tooling']),
-                      item('Engineering charge', price(quote['fields']['engineering'])),
+                      item('Engineering charge', price(quote, 'engineering')),
                       item('Year-one engineering per piece', quote['piece_engineering'])])
         parts.extend(f'<li>{escape(note)}</li>' for note in quote['flags'] + quote['notes'])
         for field, citation in quote['sources'].items():

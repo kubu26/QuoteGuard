@@ -19,18 +19,18 @@ def document(*pages, hidden=(), scan=False):
             'unexpected': bool(hidden)}
 
 
-def quote_record(supplier, unit, tooling, volume=1250, days=37, payment=None, hidden=()):
+def quote_record(supplier, unit, tooling, volume=1250, days=37, payment=None, hidden=(), currency='EUR'):
     row = {
         'supplier': (supplier, supplier),
-        'currency': ('EUR', 'EUR'),
+        'currency': (currency, currency),
         'quantity': (volume, f'{volume:,} pcs per year'),
-        'unit_price': (unit, f'EUR {unit}'),
-        'tooling': (tooling, f'EUR {tooling:,} one-time'),
+        'unit_price': (unit, f'{currency} {unit}'),
+        'tooling': (tooling, f'{currency} {tooling:,} one-time'),
         'lead_time_days': (days, f'{days} calendar days'),
     }
     lines = [supplier, 'Quotation', 'Machined aluminium bracket', 'Annual quantity', 'Unit price',
              row['quantity'][1], row['unit_price'][1], 'Quotation details', 'Tooling', row['tooling'][1],
-             'Lead time', row['lead_time_days'][1], 'Currency', 'EUR']
+             'Lead time', row['lead_time_days'][1], 'Currency', currency]
     if payment:
         lines += ['Payment terms', payment]
         row['payment_terms'] = (payment, payment)

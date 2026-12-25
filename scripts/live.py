@@ -43,6 +43,7 @@ from input_bytes import (MAX_BATCH_TEXT_BYTES, MAX_PAGES, MAX_PDF_DIAGNOSTIC_BYT
                          read_regular_bytes)
 from export_report import collect
 from report_html import validate
+from source_lines import CHECK, MISSING
 
 
 def sha(data):
@@ -419,7 +420,16 @@ def price_question_issue(questions, band):
     return None
 
 
+def brief_currency(brief):
+    currency = brief.get('currency')
+    if not isinstance(currency, str):
+        raise ValueError("The supplier brief has no currency. The sandbox image is out of date. "
+                         "Rebuild it with scripts/build_rootfs.py")
+    return currency
+
+
 def low_scope_question(brief):
+    currency = brief_currency(brief)
     try:
         price = Decimal(str(brief['unit_price']))
         volume = Decimal(str(brief['annual_volume_pcs']))
@@ -429,9 +439,17 @@ def low_scope_question(brief):
             or not volume.is_finite() or not 0 < volume < 10**16 or volume != volume.to_integral_value()):
         raise ValueError("LOW supplier brief has an invalid unit price or annual volume")
     precision = max(2, -price.normalize().as_tuple().exponent)
-    return (f'Can you confirm the full scope included in the quote at EUR {price:,.{precision}f} per piece '
+    return (f'Can you confirm the full scope included in the quote at {currency} {price:,.{precision}f} per piece '
             f'for an annual volume of {volume:,.0f} pieces, and state how long the unit price and annual '
             'volume will each remain firm and under what conditions?')
+
+
+def mixed_currency_warning(context):
+    currencies = sorted({brief_currency(entry['quote']) for entry in context.values()} - {CHECK, MISSING})
+    if len(currencies) < 2:
+        return None
+    return (f'WARNING: quotes use different currencies ({", ".join(currencies)}). Costs are compared only within '
+            'the same currency. No exchange rate is applied.')
 
 
 def ask_questions(context, location):
@@ -455,6 +473,9 @@ def ask_questions(context, location):
             raise ValueError("Unsafe question context")
         band = entry['band']
         kinds = entry['finding_types']
+        currency = brief_currency(entry['quote'])
+        money = (f'show money as {currency} before the amount with comma grouping'
+                 if re.fullmatch('[A-Z]{3}', currency) else 'name no amount of money')
         first = [low_scope_question(entry['quote'])] if band == 'LOW' else []
         remaining = question_limit(band, kinds) - len(first)
         specific = [text for kind, text in topical.items() if kind in kinds]
@@ -475,10 +496,11 @@ def ask_questions(context, location):
                   'Follow the question order specified below. Combine compatible secondary topics as needed. '
                   'Never imply that the supplier’s price looks low. '
                   'annual_volume_pcs is the annual number of pieces. It does not describe a batch size. '
-                  'minimum_order_pcs is the minimum order, when supplied. Use digits and show money as EUR '
-                  'before the amount with comma grouping. Show quantities as grouped numbers followed by pieces. '
+                  'minimum_order_pcs is the minimum order, when supplied. '
+                  f'Use digits and {money}. '
+                  'Show quantities as grouped numbers followed by pieces. '
                   'Use only numbers in this brief. When a question names the price, use the words '
-                  '“the quoted unit price of EUR” before the amount. '
+                  f'“the quoted unit price of {currency}” before the amount. '
                   'Ask about tooling, engineering, minimum orders or lead time only when the applicable topics '
                   'below explicitly call for them. A separate fixed request already asks about standard cost '
                   'breakdowns, assumptions, volume tiers, risks and delivery terms. Avoid repeating it. '
@@ -531,6 +553,8 @@ def full_run(name, sequence, group, snapshot, assumptions=None, assumptions_name
     context = calculated['briefs']
     if set(context) != set(texts):
         raise ValueError("Guest findings do not match readable PDF labels")
+    if warning := mixed_currency_warning(context):
+        print(warning, flush=True)
     drafts = ask_questions(context, location)
     receipt = run_job(name, job | {'action': 'report', 'questions': drafts, 'fixture': fixture},
                       location, 'generate-report')

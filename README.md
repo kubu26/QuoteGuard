@@ -109,6 +109,11 @@ rebuild.
   reference the comparison uses. LOW is below the reference by more than 10%.
   HIGH is above it by more than 10%. A price more than 15% above the reference
   gets a review flag. **Vs lowest unit price** is a separate comparison.
+- **Currencies.** Each quote keeps the currency it states. Bands, medians, rankings
+  and payback use only quotes in the same currency. A batch with several
+  currencies opens with a warning and has no overall ranking. QuoteGuard applies
+  no exchange rate. The should-cost is in EUR, so other currencies get no band
+  against it.
 - **Year-one cost, total spend, and payback.** The chart spreads one-time
   charges over annual volume. The spend table assumes constant price and
   volume, tooling that lasts, and one-time engineering charges. Payback shows
@@ -188,6 +193,9 @@ a short failure reason. The filesystem policy stays in place.
 - Price bands and rankings require comparable annual volumes. Spend rankings
   also require the necessary verified amounts. A median comparison can miss
   the case where every supplier is overpriced.
+- Supported currencies are EUR, USD, GBP, TRY, CHF, CAD, AUD, JPY, PLN, SEK, NOK
+  and DKK. A “$” without a code is treated as USD and flagged. Unknown or
+  conflicting currencies are marked **check by hand**.
 - The Mac limits each exported HTML report to 256 KiB.
 
 ## Disclosure

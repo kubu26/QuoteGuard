@@ -18,8 +18,13 @@ AI_INSTRUCTION = re.compile(
     + FIXTURE_PHRASE + r')', re.I)
 NUMBER = r"(?<![\w.,+−-])\d{1,16}(?:[.,'’\u00a0\u202f ]\d{3})*(?:[.,]\d{1,6})?(?![\w.,])"
 TOKEN = re.compile(NUMBER)
-CURRENCY = r'(?:\b(?:EUR|USD|GBP|CHF|CAD|AUD|JPY|PLN|TRY|SEK|NOK|DKK)\b|[€£$])'
-MONEY = re.compile(rf'(?P<left>{CURRENCY})\s*(?P<amount>{NUMBER})|(?P<after>{NUMBER})\s*(?P<right>{CURRENCY})', re.I)
+# TRY and TL count only in capitals because "try" is an English word. A dollar sign takes the
+# currency written beside it. An unknown prefix such as HK$ leaves the amount unverified.
+CURRENCY = (r'(?:\b(?:USD|CAD|AUD)\s?\$|\b(?:EUR|USD|GBP|CHF|CAD|AUD|JPY|PLN|SEK|NOK|DKK|(?-i:TRY|TL))\b|'
+            r'\b(?:US|CA?|AU?)\$|(?<![^\W\d_])\$(?!\s?(?:CAD|AUD)\b)|[€£₺])')
+MONEY = re.compile(rf'\$\s*(?P<dollars>{NUMBER})\s*(?P<dollar>USD|CAD|AUD)\b(?!\s*\d)|'
+                   rf'(?P<left>{CURRENCY})\s*(?P<amount>{NUMBER})|'
+                   rf'(?P<after>{NUMBER})\s*(?:\$\s?(?=CAD|AUD))?(?P<right>{CURRENCY})', re.I)
 PIECES = r'(?:pcs\.?|pieces?|units?|st(?:k|ück|ueck)\.?)'
 LABELS = {
     'supplier': 'Supplier', 'currency': 'Currency', 'quantity': 'Annual volume',
@@ -107,9 +112,8 @@ def claim_number(value):
 
 def money(text):
     for match in MONEY.finditer(text):
-        currency = match['left'] or match['right']
-        currency = currency_code(currency)
-        value = number(match['amount'] or match['after'])
+        currency = currency_code(match['dollar'] or match['left'] or match['right'])
+        value = number(match['dollars'] or match['amount'] or match['after'])
         if value is not None:
             yield value, currency, match.span()
 
@@ -226,7 +230,9 @@ def table_row(columns, divisor, line):
 
 
 def currency_code(token):
-    return {'€': 'EUR', '£': 'GBP', '$': 'USD'}.get(token, token.upper())
+    token = token.upper().rstrip('$ ') or '$'
+    return {'€': 'EUR', '£': 'GBP', '$': 'USD', '₺': 'TRY', 'TL': 'TRY', 'US': 'USD',
+            'C': 'CAD', 'CA': 'CAD', 'A': 'AUD', 'AU': 'AUD'}.get(token, token)
 
 
 def engineering_category(title):

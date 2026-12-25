@@ -22,7 +22,7 @@ HIGH_QUESTION = ('Which design or process change would reduce the unit price, an
                  'for fit or quality?')
 MOQ_QUESTION = 'Can you offer scheduled releases against the minimum order?'
 TOOLING_QUESTION = 'Which charges make up the tooling amount, and what options would reduce it?'
-DEMO_B_BRIEF = {'unit_price': '13.9', 'annual_volume_pcs': '1250', 'tooling': '14800',
+DEMO_B_BRIEF = {'currency': 'EUR', 'unit_price': '13.9', 'annual_volume_pcs': '1250', 'tooling': '14800',
                 'lead_time_days': '29', 'payment_terms': '45 days from invoice'}
 
 
@@ -143,11 +143,11 @@ class QuoteTrapTests(unittest.TestCase):
     def test_question_prompts_fit_bands_and_each_suppliers_own_findings(self):
         context = {
             'A': {'band': 'LOW', 'finding_types': [MOQ_FINDING, 'tooling'],
-                  'quote': {'unit_price': '12.40', 'minimum_order_pcs': '1600',
+                  'quote': {'currency': 'EUR', 'unit_price': '12.40', 'minimum_order_pcs': '1600',
                             'tooling': '14800', 'annual_volume_pcs': '1250'}},
             'B': {'band': 'HIGH', 'finding_types': [INCLUDED_ENGINEERING_FINDING],
-                  'quote': {'engineering': [INCLUDED], 'unit_price': '18.15'}},
-            'C': {'band': 'HIGH', 'finding_types': [], 'quote': {'unit_price': '22.25'}},
+                  'quote': {'currency': 'EUR', 'engineering': [INCLUDED], 'unit_price': '18.15'}},
+            'C': {'band': 'HIGH', 'finding_types': [], 'quote': {'currency': 'EUR', 'unit_price': '22.25'}},
         }
         replies = [[MOQ_QUESTION, TOOLING_QUESTION],
                    ['How much engineering is included per piece, and when does it end?', HIGH_QUESTION],
@@ -200,7 +200,7 @@ class QuoteTrapTests(unittest.TestCase):
             'What trade-off would a process change introduce?',
         ):
             with self.subTest(draft=draft):
-                context = {'A': {'band': 'HIGH', 'finding_types': ['tooling', MOQ_FINDING], 'quote': {}}}
+                context = {'A': {'band': 'HIGH', 'finding_types': ['tooling', MOQ_FINDING], 'quote': {'currency': 'EUR'}}}
                 with patch('live.agent', return_value={'reply': json.dumps([draft]), 'events': []}):
                     with self.assertRaisesRegex(ValueError, 'Supplier A question requirement failed'):
                         ask_questions(context, ROOT)

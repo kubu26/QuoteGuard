@@ -6,6 +6,9 @@ a named assumptions file. The overhead and margin in should-cost mode are
 labeled conservative.
 The model flags a unit price only when its unrounded variance is above 15%.
 The report shows MOQ, tooling and engineering alongside the quoted unit price.
+Amounts stay in the currency the quote states. Peer medians, tooling checks,
+rankings and payback pairs use only quotes in that currency. Assumptions must
+be in EUR and apply only to EUR quotes. No exchange rate is applied.
 One-time tooling and engineering are charged once in spend and allocated over
 annual demand in the year-one unit cost.
 
@@ -55,6 +58,12 @@ config, and layer digests. It streams Linux archive entries to a new tar
 inside .openclaw and preserves stored Linux ownership and permissions.
 Neither supplier PDFs nor cost assumptions are baked into the archive.
 It rejects ambiguous cross-layer hard links.
+
+The Python files are part of the image. Rebuild an existing setup after
+updating them, or the VM keeps running the old code.
+
+    python3 -B scripts/build_rootfs.py .openclaw/openshell/m4/oci .openclaw/openshell/m5/quoteguard-rootfs-next.tar
+    mv .openclaw/openshell/m5/quoteguard-rootfs-next.tar .openclaw/openshell/m5/quoteguard-rootfs.tar
 
 Place the model under the existing read-only /usr policy and keep the empty
 network policy. The runner stages quote-job.json and OpenClaw calls this
